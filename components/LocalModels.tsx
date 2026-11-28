@@ -1,224 +1,245 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+/*
+ * Author: madhusudhan
+ * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  IoAlertCircle,
+  IoCheckmarkCircle,
+  IoClose,
+  IoCloudDownloadOutline,
+  IoCube,
+  IoHardwareChipOutline,
+  IoRefresh,
+  IoSearch,
   IoServer,
-  IoPlay,
   IoStop,
   IoTrash,
-  IoDownload,
-  IoRefresh,
-  IoCube,
-  IoCheckmarkCircle,
-  IoAlertCircle,
-  IoClose,
-  IoSearch,
-  IoHardwareChipOutline,
-  IoCloudDownloadOutline,
 } from "react-icons/io5";
-import {
-  checkOllamaInstalled,
-  checkOllamaRunning,
-  startOllamaServer,
-  stopOllamaServer,
-  listLocalModels,
-  pullLocalModel,
-  deleteLocalModel,
-  formatModelSize,
-  type LocalModelSelection,
-  type LocalModelInfo,
-} from "../src/localModels";
 import * as llama from "../src/llamacpp";
+import { isNativeRuntime } from "../src/native";
+import type { LocalModelSelection } from "../src/localModels";
+import {
+  FIT_LABELS,
+  MODEL_CATALOG,
+  TIER_LABELS,
+  chooseFile,
+  estimateFit,
+  matchesQuery,
+  recommendModel,
+  type CatalogModel,
+  type FitEstimate,
+  type FitStatus,
+  type ModelTier,
+} from "../src/modelCatalog";
 import { useTranslation } from "../src/i18n";
+import BrandMark from "./BrandMark";
 
 interface Props {
   onClose: () => void;
   /** Returns an error message, or null on success (may be async). */
   onSelectModel: (selection: LocalModelSelection) => void | Promise<string | null>;
+  /** Model id currently configured for the chat (unused for visual state). */
   selectedModel: string;
 }
 
-type Engine = "ollama" | "llamacpp";
+type LibraryFilter = "all" | "fits" | ModelTier;
 
-const POPULAR_MODELS = [
-  "llama3.2",
-  "llama3.1",
-  "mistral",
-  "gemma2",
-  "phi3",
-  "qwen2.5",
-  "codellama",
-  "deepseek-coder",
+const FILTERS: { id: LibraryFilter; label: string }[] = [
+  { id: "all", label: "All models" },
+  { id: "fits", label: "Fits my machine" },
+  { id: "tiny", label: TIER_LABELS.tiny },
+  { id: "small", label: TIER_LABELS.small },
+  { id: "medium", label: TIER_LABELS.medium },
+  { id: "large", label: TIER_LABELS.large },
 ];
 
-export default function LocalModels({ onClose, onSelectModel, selectedModel }: Props) {
+function fitTone(status: FitStatus): string {
+  if (status === "ok") return "border-emerald-500/25 bg-emerald-500/10 text-[var(--success)]";
+  if (status === "tight" || status === "risky")
+    return "border-amber-500/25 bg-amber-500/10 text-[var(--warning)]";
+  if (status === "impossible") return "border-red-500/25 bg-red-500/10 text-[var(--danger)]";
+  return "border-(--border) bg-(--fill-2) text-[var(--text-muted)]";
+}
+
+function FitPill({ fit }: { fit: FitEstimate }) {
+  return (
+    <span
+      title={fit.reason ?? undefined}
+      className={`whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium ${fitTone(fit.status)}`}
+    >
+      {FIT_LABELS[fit.status]}
+    </span>
+  );
+}
+
+export default function LocalModels({ onClose, onSelectModel }: Props) {
   const { t } = useTranslation();
-  const [installed, setInstalled] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [models, setModels] = useState<LocalModelInfo[]>([]);
-  const [starting, setStarting] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [pulling, setPulling] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const native = isNativeRuntime();
+
+  const [hardware, setHardware] = useState<llama.LlamaCppHardware | null>(null);
+  const [runtime, setRuntime] = useState<llama.LlamaCppRuntimeStatus | null>(null);
+  const [server, setServer] = useState<llama.LlamaCppServerStatus | null>(null);
+  const [installed, setInstalled] = useState<llama.LlamaCppLocalModel[]>([]);
+  const [loading, setLoading] = useState(native);
+
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [pullName, setPullName] = useState("");
-  const [showPullInput, setShowPullInput] = useState(false);
-  const [engine, setEngine] = useState<Engine>("ollama");
-  const [llamaHardware, setLlamaHardware] = useState<llama.LlamaCppHardware | null>(null);
-  const [llamaRuntime, setLlamaRuntime] = useState<llama.LlamaCppRuntimeStatus | null>(null);
-  const [llamaServer, setLlamaServer] = useState<llama.LlamaCppServerStatus | null>(null);
-  const [llamaModels, setLlamaModels] = useState<llama.LlamaCppLocalModel[]>([]);
-  const [search, setSearch] = useState("");
-  const [searchResults, setSearchResults] = useState<llama.LlamaCppSearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
-  const [repoFiles, setRepoFiles] = useState<llama.LlamaCppRepoFiles | null>(null);
-  const [selectedFile, setSelectedFile] = useState<llama.LlamaCppFile | null>(null);
-  const [fit, setFit] = useState<llama.LlamaCppFit | null>(null);
-  const [llamaProgress, setLlamaProgress] = useState<llama.LlamaCppProgress | null>(null);
-  const [llamaBusy, setLlamaBusy] = useState(false);
+
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<LibraryFilter>("all");
+
+  const [progress, setProgress] = useState<llama.LlamaCppProgress | null>(null);
+  /** Catalogue entry currently being resolved or downloaded. */
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const [downloadId, setDownloadId] = useState<string | null>(null);
   const downloadIdRef = useRef<string | null>(null);
 
-  const refreshStatus = useCallback(async () => {
-    const [isInstalled, isRunning] = await Promise.all([
-      checkOllamaInstalled(),
-      checkOllamaRunning(),
+  const [installingRuntime, setInstallingRuntime] = useState(false);
+  const [busyModelId, setBusyModelId] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+
+  const [hfResults, setHfResults] = useState<llama.LlamaCppSearchResult[] | null>(null);
+  const [hfBusy, setHfBusy] = useState(false);
+  const [repo, setRepo] = useState<string | null>(null);
+  const [repoFiles, setRepoFiles] = useState<llama.LlamaCppRepoFiles | null>(null);
+  const [repoFile, setRepoFile] = useState<llama.LlamaCppFile | null>(null);
+  const [repoFit, setRepoFit] = useState<FitEstimate | null>(null);
+
+  const refresh = useCallback(async () => {
+    const [hw, rt, srv, local] = await Promise.all([
+      llama.hardware(),
+      llama.runtimeStatus(),
+      llama.serverStatus(),
+      llama.listLocalModels(),
     ]);
-    setInstalled(isInstalled);
-    setRunning(isRunning);
-    if (isRunning) {
-      const modelList = await listLocalModels();
-      setModels(modelList);
-    } else {
-      setModels([]);
-    }
-  }, []);
-
-  const refreshLlama = useCallback(async () => {
-    try {
-      const [runtime, hardware, local, server] = await Promise.all([
-        llama.runtimeStatus(),
-        llama.hardware(),
-        llama.listLocalModels(),
-        llama.serverStatus(),
-      ]);
-      setLlamaRuntime(runtime);
-      setLlamaHardware(hardware);
-      setLlamaModels(local);
-      setLlamaServer(server);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load llama.cpp status.");
-    }
+    setHardware(hw);
+    setRuntime(rt);
+    setServer(srv);
+    setInstalled(local);
   }, []);
 
   useEffect(() => {
-    // Deferred one microtask so the fetch's setState calls never run
-    // synchronously inside the effect body (cascading-render lint rule).
-    void Promise.resolve().then(() => refreshStatus());
-  }, [refreshStatus]);
+    if (!native) return;
+    // Deferred so the fetch's setState calls never run synchronously inside
+    // the effect body.
+    void Promise.resolve()
+      .then(refresh)
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => setLoading(false));
+  }, [native, refresh]);
 
   useEffect(() => {
-    void Promise.resolve().then(() => refreshLlama());
+    if (!native) return;
     let stop: (() => void) | undefined;
     let cancelled = false;
-    void llama.onProgress((progress) => {
-      if (!progress.id || progress.id === downloadIdRef.current) setLlamaProgress(progress);
-    }).then((unsubscribe) => {
-      if (cancelled) unsubscribe();
-      else stop = unsubscribe;
-    }).catch((e: unknown) => {
-      setError(e instanceof Error ? e.message : String(e));
-    });
+    void llama
+      .onProgress((next) => {
+        if (!next.id || next.id === downloadIdRef.current) setProgress(next);
+      })
+      .then((unsubscribe) => {
+        if (cancelled) unsubscribe();
+        else stop = unsubscribe;
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
       stop?.();
     };
-  }, [refreshLlama]);
+  }, [native]);
 
-  const handleSearch = async () => {
-    setSearching(true);
-    setError(null);
-    try {
-      setSearchResults(await llama.searchModels(search.trim(), 24));
-      setSelectedRepo(null);
-      setRepoFiles(null);
-      setSelectedFile(null);
-      setFit(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Hugging Face model search failed.");
-    }
-    setSearching(false);
-  };
+  const recommended = useMemo(
+    () => (hardware ? recommendModel(MODEL_CATALOG, hardware.ramBytes) : null),
+    [hardware],
+  );
 
-  const handleOpenRepo = async (repoId: string) => {
-    setSelectedRepo(repoId);
-    setRepoFiles(null);
-    setSelectedFile(null);
-    setFit(null);
-    setError(null);
-    try {
-      const files = await llama.listRepoFiles(repoId);
-      setRepoFiles(files);
-      const recommended = files.files.find((file) => /Q4_K_M/i.test(file.quant || "")) ??
-        files.files.find((file) => /Q4/i.test(file.quant || "")) ??
-        files.files[0] ??
-        null;
-      setSelectedFile(recommended);
-      if (recommended) setFit(await llama.estimateFit(recommended.size, files.contextLength));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : `Could not load files for ${repoId}.`);
-    }
-  };
+  const fitOf = useCallback(
+    (model: CatalogModel): FitEstimate =>
+      estimateFit(model.approxSizeBytes, hardware, model.contextTokens),
+    [hardware],
+  );
 
-  const handleChooseFile = async (file: llama.LlamaCppFile) => {
-    setSelectedFile(file);
-    setFit(null);
-    if (!file.size) return;
-    try {
-      setFit(await llama.estimateFit(file.size, repoFiles?.contextLength));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not estimate model compatibility.");
-    }
+  const visible = useMemo(() => {
+    return MODEL_CATALOG.filter((entry) => matchesQuery(entry, query)).filter((entry) => {
+      if (filter === "all") return true;
+      if (filter === "fits") {
+        const fit = estimateFit(entry.approxSizeBytes, hardware, entry.contextTokens);
+        return fit.canRun && fit.status !== "risky";
+      }
+      return entry.tier === filter;
+    });
+  }, [query, filter, hardware]);
+
+  const installedRepoIds = useMemo(
+    () =>
+      new Set(
+        installed
+          .map((model) => model.repoId)
+          .filter((repoId): repoId is string => Boolean(repoId)),
+      ),
+    [installed],
+  );
+
+  const isInstalled = (entry: CatalogModel) => installedRepoIds.has(entry.repoId);
+
+  const activeId = server?.running ? server.modelId : null;
+
+  /* ── actions ─────────────────────────────────────────────────────── */
+
+  const flashSuccess = (message: string) => {
+    setSuccess(message);
+    window.setTimeout(() => setSuccess((current) => (current === message ? null : current)), 4000);
   };
 
   const handleInstallRuntime = async () => {
-    setLlamaBusy(true);
+    setInstallingRuntime(true);
     setError(null);
-    setLlamaProgress({ phase: "downloading", received: 0, total: 0, percent: 0 });
+    setProgress({ phase: "downloading", received: 0, total: 0, percent: 0 });
     try {
       await llama.installRuntime();
-      await refreshLlama();
-      setSuccess("llama.cpp runtime installed.");
+      await refresh();
+      flashSuccess(t("localModels.runtimeInstalled"));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not install llama.cpp.");
+      setError(e instanceof Error ? e.message : t("localModels.runtimeFailed"));
     }
-    setLlamaBusy(false);
+    setInstallingRuntime(false);
+    setProgress(null);
   };
 
-  const handleDownload = async () => {
-    if (!selectedRepo || !selectedFile) return;
-    const id = crypto.randomUUID();
-    downloadIdRef.current = id;
-    setDownloadId(id);
-    setLlamaBusy(true);
+  const handleDownload = async (entry: CatalogModel) => {
+    if (pendingId) return;
+    setPendingId(entry.id);
     setError(null);
-    setLlamaProgress({ id, phase: "downloading", received: 0, total: selectedFile.size, percent: 0 });
+    setSuccess(null);
     try {
+      const files = await llama.listRepoFiles(entry.repoId);
+      const file = chooseFile(files.files, entry.preferredQuant);
+      if (!file) throw new Error(t("localModels.noGguf", { name: entry.name }));
+      const fit = await llama.estimateFit(file.size, files.contextLength || entry.contextTokens);
+      if (!fit.canRun) throw new Error(fit.reason ?? t("localModels.tooLarge"));
+
+      const id = crypto.randomUUID();
+      downloadIdRef.current = id;
+      setDownloadId(id);
+      setProgress({ id, phase: "downloading", received: 0, total: file.size, percent: 0 });
       await llama.downloadModel({
         id,
-        repoId: selectedRepo,
-        fileName: selectedFile.name,
-        size: selectedFile.size,
-        sha256: selectedFile.sha256,
+        repoId: entry.repoId,
+        fileName: file.name,
+        size: file.size,
+        sha256: file.sha256,
       });
-      await refreshLlama();
-      setSuccess("GGUF model downloaded.");
+      await refresh();
+      flashSuccess(t("localModels.downloaded", { name: entry.name }));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Model download failed.");
+      setError(e instanceof Error ? e.message : t("localModels.downloadFailed", { name: entry.name }));
     }
-    setLlamaBusy(false);
     downloadIdRef.current = null;
     setDownloadId(null);
+    setPendingId(null);
+    setProgress(null);
   };
 
   const handleCancelDownload = async () => {
@@ -226,170 +247,143 @@ export default function LocalModels({ onClose, onSelectModel, selectedModel }: P
     try {
       await llama.cancelDownload(downloadId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not cancel the download.");
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const handleStart = async () => {
-    setStarting(true);
+  const handleUse = async (model: llama.LlamaCppLocalModel) => {
+    setBusyModelId(model.id);
     setError(null);
-    try {
-      const status = await startOllamaServer();
-      if (status?.running) {
-        setRunning(true);
-        if (status.alreadyRunning && !status.owned) {
-          // Port 11434 was already served by an Ollama started outside this
-          // app — we reuse it instead of spawning a duplicate that would die
-          // on bind. Stop will find and stop it by port ownership.
-          setSuccess(
-            t("localModels.reusedExternal")
-          );
-        } else if (status.adopted) {
-          // The server was an orphan left behind by a previous session — we
-          // re-adopted it, so Stop works on it again.
-          setSuccess(
-            t("localModels.adoptedOrphan")
-          );
-        } else {
-          setSuccess(t("localModels.started"));
-        }
-        const modelList = await listLocalModels();
-        setModels(modelList);
-      } else {
-        setError(t("localModels.startFailed"));
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("localModels.startFailed"));
+    const message = await onSelectModel({ provider: "llamacpp", modelId: model.id });
+    setBusyModelId(null);
+    if (message) {
+      setError(message);
+    } else {
+      flashSuccess(t("localModels.nowServing", { name: model.displayName }));
+      await refresh();
     }
-    // Trailing statements instead of `finally`: try/finally is a construct the
-    // React Compiler bails out on, which would opt this whole component out of
-    // automatic memoization. The catch above never rethrows, so behaviour is
-    // identical.
-    setStarting(false);
-    setTimeout(() => setSuccess(null), 4000);
   };
 
-  const handleStop = async () => {
+  const handleStopServer = async () => {
     setStopping(true);
     setError(null);
     try {
-      const status = await stopOllamaServer();
-      if (status?.stopped) {
-        setRunning(false);
-        setModels([]);
-        setSuccess(t("localModels.stopped"));
-      } else if (status?.stillRunningExternal) {
-        // Port 11434 is held by something we could not identify as Ollama,
-        // so we never touch it.
-        setSuccess(
-          t("localModels.portBusy")
-        );
-      } else {
-        setError(t("localModels.notRunning"));
-        setRunning(false);
-        setModels([]);
-      }
+      await llama.stopServer();
+      await refresh();
+      flashSuccess(t("localModels.serverStoppedToast"));
     } catch (e) {
       setError(e instanceof Error ? e.message : t("localModels.stopFailed"));
     }
     setStopping(false);
-    setTimeout(() => setSuccess(null), 4000);
   };
 
-  const handlePull = async (name: string) => {
-    const modelName = name.trim();
-    if (!modelName) return;
-    setPulling(modelName);
+  const handleDelete = async (model: llama.LlamaCppLocalModel) => {
+    if (model.id === activeId) {
+      setError(t("localModels.deleteActive"));
+      return;
+    }
+    setError(null);
+    try {
+      const deleted = await llama.deleteLocalModel(model.id);
+      if (deleted.id !== model.id) throw new Error(t("localModels.deleteFailed", { name: model.displayName }));
+      await refresh();
+      flashSuccess(t("localModels.deleted", { name: model.displayName }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("localModels.deleteFailed", { name: model.displayName }));
+    }
+  };
+
+  const handleSearchHuggingFace = async () => {
+    setHfBusy(true);
+    setError(null);
+    try {
+      const results = await llama.searchModels(query.trim(), 20);
+      setHfResults(results);
+      if (results.length === 0) setError(t("localModels.noResults"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("localModels.searchFailed"));
+    }
+    setHfBusy(false);
+  };
+
+  const handleOpenRepo = async (repoId: string) => {
+    setRepo(repoId);
+    setRepoFiles(null);
+    setRepoFile(null);
+    setRepoFit(null);
+    setError(null);
+    try {
+      const files = await llama.listRepoFiles(repoId);
+      setRepoFiles(files);
+      const file = chooseFile(files.files, "Q4_K_M");
+      setRepoFile(file);
+      if (file) setRepoFit(estimateFit(file.size, hardware, files.contextLength));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("localModels.repoFailed", { name: repoId }));
+    }
+  };
+
+  const handlePickRepoFile = (file: llama.LlamaCppFile) => {
+    setRepoFile(file);
+    setRepoFit(estimateFit(file.size, hardware, repoFiles?.contextLength));
+  };
+
+  const handleDownloadRepoFile = async () => {
+    if (!repo || !repoFile) return;
     setError(null);
     setSuccess(null);
     try {
-      const ok = await pullLocalModel(modelName);
-      if (ok) {
-        setSuccess(`Model "${modelName}" pulled successfully.`);
-        const modelList = await listLocalModels();
-        setModels(modelList);
-        setPullName("");
-        setShowPullInput(false);
-      } else {
-        setError(t("localModels.pullFailed", { name: modelName }));
-      }
+      const fit = await llama.estimateFit(repoFile.size, repoFiles?.contextLength);
+      if (!fit.canRun) throw new Error(fit.reason ?? t("localModels.tooLarge"));
+      const id = crypto.randomUUID();
+      downloadIdRef.current = id;
+      setDownloadId(id);
+      setProgress({ id, phase: "downloading", received: 0, total: repoFile.size, percent: 0 });
+      await llama.downloadModel({
+        id,
+        repoId: repo,
+        fileName: repoFile.name,
+        size: repoFile.size,
+        sha256: repoFile.sha256,
+      });
+      await refresh();
+      flashSuccess(t("localModels.downloaded", { name: repoFile.name.split("/").at(-1) ?? repo }));
+      setRepo(null);
+      setRepoFiles(null);
+      setRepoFile(null);
+      setHfResults(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("localModels.pullFailed", { name: modelName }));
+      setError(e instanceof Error ? e.message : t("localModels.downloadFailed", { name: repo }));
     }
-    setPulling(null);
-    setTimeout(() => setSuccess(null), 3000);
+    downloadIdRef.current = null;
+    setDownloadId(null);
+    setProgress(null);
   };
 
-  const handleDelete = async (name: string) => {
-    setDeleting(name);
-    setError(null);
-    try {
-      const ok = await deleteLocalModel(name);
-      if (ok) {
-        setSuccess(`Model "${name}" deleted.`);
-        const modelList = await listLocalModels();
-        setModels(modelList);
-      } else {
-        setError(t("localModels.deleteFailed", { name }));
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("localModels.deleteFailed", { name }));
-    }
-    setDeleting(null);
-    setTimeout(() => setSuccess(null), 3000);
-  };
+  const entryFor = (model: llama.LlamaCppLocalModel): CatalogModel | undefined =>
+    MODEL_CATALOG.find((entry) => entry.repoId === model.repoId);
 
-  const handleSelect = async (name: string) => {
-    const err = await onSelectModel({ provider: "ollama", model: name });
-    if (err) {
-      setError(
-        `Model "${name}" selected, but the Ollama server isn't reachable: ${err}`
-      );
-    } else {
-      setSuccess(`Model "${name}" selected.`);
-      setTimeout(() => setSuccess(null), 2000);
-    }
-  };
+  /* ── render helpers ──────────────────────────────────────────────── */
 
-  const handleSelectLlama = async (modelId: string) => {
-    setLlamaBusy(true);
-    setError(null);
-    const err = await onSelectModel({ provider: "llamacpp", modelId });
-    setLlamaBusy(false);
-    if (err) setError(`Could not start this local model: ${err}`);
-    else setSuccess("llama.cpp model started and selected.");
-  };
-
-  const handleStopLlama = async () => {
-    setLlamaBusy(true);
-    setError(null);
-    try {
-      await llama.stopServer();
-      await refreshLlama();
-      setSuccess("llama.cpp server stopped.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not stop llama.cpp.");
-    }
-    setLlamaBusy(false);
-  };
-
-  const renderProgress = (progress: llama.LlamaCppProgress | null) => {
-    if (!progress) return null;
-    const percent = Math.max(0, Math.min(100, progress.percent || 0));
+  const renderProgress = (value: llama.LlamaCppProgress | null) => {
+    if (!value) return null;
+    const percent = Math.max(0, Math.min(100, value.percent || 0));
+    const label =
+      value.phase === "extracting"
+        ? t("localModels.installingRuntime")
+        : value.phase === "done"
+          ? t("localModels.downloadComplete")
+          : value.phase === "cancelled"
+            ? t("localModels.cancelled")
+            : t("localModels.downloading");
     return (
       <div className="rounded-lg border border-(--border) bg-(--fill-1) p-3">
         <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-secondary)]">
-          <span>
-            {progress.phase === "extracting"
-              ? "Installing runtime…"
-              : progress.phase === "done"
-                ? "Download complete"
-                : progress.phase === "cancelled"
-                  ? "Download cancelled"
-                  : "Downloading…"}
-          </span>
-          {progress.total > 0 && (
-            <span>{formatModelSize(progress.received)} / {formatModelSize(progress.total)}</span>
+          <span>{label}</span>
+          {value.total > 0 && (
+            <span>
+              {llama.formatBytes(value.received)} / {llama.formatBytes(value.total)}
+            </span>
           )}
         </div>
         <div className="h-1.5 overflow-hidden rounded-full bg-(--fill-2)">
@@ -398,12 +392,58 @@ export default function LocalModels({ onClose, onSelectModel, selectedModel }: P
             style={{ width: `${percent}%` }}
           />
         </div>
-        <div className="mt-1 text-right text-[9.5px] text-[var(--text-muted)]">
-          {progress.phase === "extracting" ? "Preparing files" : `${percent}%`}
+        <div className="mt-1 flex items-center justify-between text-[9.5px] text-[var(--text-muted)]">
+          <span>{percent}%</span>
+          {downloadId && (
+            <button
+              type="button"
+              onClick={() => void handleCancelDownload()}
+              className="rounded px-1.5 py-0.5 text-[var(--danger)] transition hover:bg-red-500/10"
+            >
+              {t("localModels.cancelDownload")}
+            </button>
+          )}
         </div>
       </div>
     );
   };
+
+  const cardAction = (entry: CatalogModel) => {
+    if (pendingId === entry.id) {
+      return (
+        <button
+          type="button"
+          disabled
+          className="rounded-md bg-(--fill-2) px-2.5 py-1.5 text-[10.5px] font-semibold text-[var(--text-secondary)] opacity-80"
+        >
+          {progress ? t("localModels.downloading") : t("localModels.preparing")}
+        </button>
+      );
+    }
+    if (isInstalled(entry)) {
+      return (
+        <span className="flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-[var(--success)]">
+          <IoCheckmarkCircle size={12} />
+          {t("localModels.installedBadge")}
+        </span>
+      );
+    }
+    const fit = fitOf(entry);
+    return (
+      <button
+        type="button"
+        onClick={() => void handleDownload(entry)}
+        disabled={!fit.canRun || pendingId !== null}
+        title={fit.reason ?? undefined}
+        className="flex items-center gap-1.5 rounded-md bg-(--accent) px-2.5 py-1.5 text-[10.5px] font-semibold text-(--on-accent) transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <IoCloudDownloadOutline size={13} />
+        {t("localModels.download")}
+      </button>
+    );
+  };
+
+  /* ── layout ──────────────────────────────────────────────────────── */
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]">
@@ -416,7 +456,12 @@ export default function LocalModels({ onClose, onSelectModel, selectedModel }: P
             type="button"
             aria-label={t("localModels.refresh")}
             title={t("localModels.refreshStatus")}
-            onClick={() => void Promise.all([refreshStatus(), refreshLlama()])}
+            onClick={() => {
+              setLoading(true);
+              void refresh()
+                .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+                .finally(() => setLoading(false));
+            }}
             className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
           >
             <IoRefresh size={14} />
@@ -435,95 +480,94 @@ export default function LocalModels({ onClose, onSelectModel, selectedModel }: P
 
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="flex flex-col gap-4 px-4 py-4">
-          <div className="flex gap-1 rounded-lg bg-(--fill-1) p-1">
-            {([
-              ["ollama", "Ollama"],
-              ["llamacpp", "llama.cpp"],
-            ] as const).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setEngine(id)}
-                className={`flex-1 rounded-md px-3 py-2 text-[11px] font-medium transition ${
-                  engine === id
-                    ? "bg-(--fill-2) text-[var(--text-primary)] shadow-sm"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {!native && (
+            <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-[11.5px] leading-5 text-[var(--warning)]">
+              {t("localModels.desktopOnly")}
+            </div>
+          )}
 
-          {/* Server Status */}
-          {engine === "ollama" && <section>
-            <h3 className="mb-2.5 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
-              <IoServer size={13} />
-              {t("localModels.serverStatus")}
-            </h3>
+          {/* Machine + runtime */}
+          <section className="rounded-xl border border-(--border) bg-(--fill-1) p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <IoHardwareChipOutline className="text-(--accent)" size={15} />
+                <h3 className="m-0 text-[11px] font-semibold">{t("localModels.machine")}</h3>
+              </div>
+              {loading && <span className="text-[9.5px] text-[var(--text-muted)]">{t("localModels.scanning")}</span>}
+            </div>
 
-            {!installed ? (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.08] px-3 py-2.5">
-                <IoAlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--warning)]" />
-                <div className="text-[11.5px] leading-5 text-[var(--warning)]">
-                  <p className="m-0 font-medium">{t("localModels.notInstalledTitle")}</p>
-                  <p className="m-0 mt-1 text-[11px] text-[var(--text-muted)]">
-                    {t("localModels.installOllamaFrom")}{" "}
-                    <a
-                      href="https://ollama.com"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline hover:text-[var(--text-primary)]"
-                    >
-                      ollama.com
-                    </a>{" "}
-                    {t("localModels.installOllamaTail")}
-                  </p>
-                </div>
+            {hardware ? (
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10px] text-[var(--text-secondary)]">
+                <span className="truncate" title={hardware.cpuModel}>
+                  {hardware.cpuModel}
+                </span>
+                <span>
+                  {hardware.cpuCores} {t("localModels.cores")}
+                  {hardware.hasAvx2 ? " · AVX2" : ""}
+                </span>
+                <span>{llama.formatBytes(hardware.ramBytes)} {t("localModels.ram")}</span>
+                <span>{llama.formatBytes(hardware.freeDiskBytes)} {t("localModels.freeDisk")}</span>
               </div>
             ) : (
-              <div className="flex flex-col gap-3">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      running ? "bg-emerald-500" : "bg-zinc-600"
-                    }`}
-                  />
-                  <span className="text-[12.5px] font-medium">
-                    {running ? t("localModels.serverRunning") : t("localModels.serverStopped")}
-                  </span>
-                  <span className="text-[10.5px] text-[var(--text-muted)]">localhost:11434</span>
-                </div>
+              !loading &&
+              native && (
+                <p className="m-0 text-[10.5px] text-[var(--text-muted)]">{t("localModels.noHardware")}</p>
+              )
+            )}
 
-                {!running ? (
-                  <button
-                    type="button"
-                    onClick={handleStart}
-                    disabled={starting}
-                    className="flex items-center justify-center gap-1.5 rounded-md bg-(--accent) px-3 py-2 text-[12px] font-semibold text-(--on-accent) transition hover:opacity-90 disabled:opacity-50"
-                  >
-                    <IoPlay size={13} />
-                    {starting ? t("localModels.starting") : t("localModels.startServer")}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    disabled={stopping}
-                    className="flex items-center justify-center gap-1.5 rounded-md border border-red-500/25 bg-red-500/[0.08] px-3 py-2 text-[12px] font-semibold text-[var(--danger)] transition hover:bg-red-500/[0.14] disabled:opacity-50"
-                  >
-                    <IoStop size={13} />
-                    {stopping ? t("localModels.stopping") : t("localModels.stopServer")}
-                  </button>
+            <div className="mt-3 flex items-center justify-between gap-2 border-t border-(--border) pt-3">
+              <div className="min-w-0 text-[10.5px]">
+                <span
+                  className={`flex items-center gap-1.5 ${
+                    runtime?.installed ? "text-[var(--success)]" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  <IoServer size={12} />
+                  {runtime?.installed
+                    ? t("localModels.runtimeReady", { build: runtime.build })
+                    : t("localModels.runtimeMissing")}
+                </span>
+                {runtime && !runtime.supported && (
+                  <p className="mb-0 mt-1 text-[var(--danger)]">{t("localModels.runtimeUnavailable")}</p>
                 )}
               </div>
-            )}
-          </section>}
+              {runtime && !runtime.installed && runtime.supported && (
+                <button
+                  type="button"
+                  onClick={() => void handleInstallRuntime()}
+                  disabled={installingRuntime}
+                  className="shrink-0 rounded-md bg-(--accent) px-2.5 py-1.5 text-[10.5px] font-semibold text-(--on-accent) disabled:opacity-50"
+                >
+                  {installingRuntime ? t("localModels.installing") : t("localModels.installRuntime")}
+                </button>
+              )}
+            </div>
 
-          {/* Error / Success messages */}
+            {server?.running && (
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-(--border) pt-3">
+                <span className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-[var(--success)]">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                  <span className="truncate">{t("localModels.servingOn", { url: server.url ?? "" })}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleStopServer()}
+                  disabled={stopping}
+                  className="flex shrink-0 items-center gap-1 rounded-md border border-red-500/25 px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--danger)] transition hover:bg-red-500/10 disabled:opacity-50"
+                >
+                  <IoStop size={11} />
+                  {stopping ? t("localModels.stopping") : t("localModels.stopServer")}
+                </button>
+              </div>
+            )}
+
+            {(installingRuntime || (progress && !downloadId)) && renderProgress(progress)}
+          </section>
+
           {error && (
-            <div className="rounded-lg border border-red-500/20 bg-red-500/[0.08] px-3 py-2.5 text-[11.5px] leading-5 text-[var(--danger)]">
-              {error}
+            <div className="flex items-start gap-2 rounded-lg border border-red-500/20 bg-red-500/[0.08] px-3 py-2.5 text-[11.5px] leading-5 text-[var(--danger)]">
+              <IoAlertCircle size={15} className="mt-0.5 shrink-0" />
+              <span>{error}</span>
             </div>
           )}
           {success && (
@@ -532,351 +576,292 @@ export default function LocalModels({ onClose, onSelectModel, selectedModel }: P
             </div>
           )}
 
-          {/* Installed Models */}
-          {engine === "ollama" && running && (
-            <section>
-              <div className="mb-2.5 flex items-center justify-between">
-                <h3 className="m-0 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
-                  <IoCube size={13} />
-                  Installed Models
-                  <span className="rounded-sm bg-(--fill-2) px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
-                    {models.length}
-                  </span>
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowPullInput((v) => !v)}
-                  className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
-                >
-                  <IoDownload size={12} />
-                  {t("localModels.pullModel")}
-                </button>
-              </div>
+          {/* Installed */}
+          <section>
+            <div className="mb-2.5 flex items-center justify-between">
+              <h3 className="m-0 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                <IoCube size={13} />
+                {t("localModels.installed")}
+                <span className="rounded-sm bg-(--fill-2) px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                  {installed.length}
+                </span>
+              </h3>
+            </div>
 
-              {showPullInput && (
-                <div className="mb-3 flex flex-col gap-2">
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={pullName}
-                      onChange={(e) => setPullName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void handlePull(pullName);
-                      }}
-                      placeholder={t("localModels.pullPlaceholder")}
-                      spellCheck={false}
-                      className="min-w-0 flex-1 rounded-md border border-(--border) bg-(--fill-1) px-2.5 py-2 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handlePull(pullName)}
-                      disabled={!pullName.trim() || pulling !== null}
-                      className="shrink-0 rounded-md bg-(--accent) px-3 py-2 text-[12px] font-semibold text-(--on-accent) transition hover:opacity-90 disabled:opacity-50"
+            {installed.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-(--border) px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
+                {t("localModels.emptyInstalled")}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {installed.map((model) => {
+                  const entry = entryFor(model);
+                  const isActive = activeId === model.id;
+                  const busy = busyModelId === model.id;
+                  return (
+                    <div
+                      key={model.id}
+                      className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 transition ${
+                        isActive
+                          ? "border-(--border-strong) bg-(--fill-2)"
+                          : "border-(--border) bg-(--fill-1)"
+                      }`}
                     >
-                      {pulling ? t("localModels.pulling") : t("localModels.pull")}
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {POPULAR_MODELS.map((m) => (
+                      <BrandMark
+                        brand={entry?.brand}
+                        name={entry?.publisher ?? model.displayName}
+                        size={28}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11.5px] font-medium" title={model.fileName}>
+                          {entry?.name ?? model.displayName}
+                        </div>
+                        <div className="text-[9.5px] text-[var(--text-muted)]">
+                          {model.quant ?? "GGUF"} · {llama.formatBytes(model.size)}
+                          {entry ? ` · ${entry.publisher}` : ""}
+                        </div>
+                      </div>
                       <button
-                        key={m}
                         type="button"
-                        onClick={() => setPullName(m)}
-                        className="rounded-full border border-(--border) px-2 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:border-(--border-strong) hover:text-[var(--text-primary)]"
+                        onClick={() => void handleUse(model)}
+                        disabled={busy || isActive}
+                        className={`shrink-0 rounded-md px-2.5 py-1.5 text-[10px] font-semibold transition disabled:opacity-60 ${
+                          isActive
+                            ? "bg-emerald-500/10 text-[var(--success)]"
+                            : "bg-(--accent) text-(--on-accent) hover:opacity-90"
+                        }`}
                       >
-                        {m}
+                        {isActive ? t("localModels.inUse") : busy ? t("localModels.startingModel") : t("localModels.use")}
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(model)}
+                        disabled={isActive}
+                        aria-label={t("localModels.deleteModel", { name: model.displayName })}
+                        title={isActive ? t("localModels.deleteActive") : t("localModels.deleteModel", { name: model.displayName })}
+                        className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-red-500/10 hover:text-[var(--danger)] disabled:opacity-30"
+                      >
+                        <IoTrash size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Recommended banner */}
+          {recommended && !isInstalled(recommended) && (
+            <div className="rounded-xl border border-(--border) bg-(--fill-1) px-3 py-2.5">
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                {t("localModels.bestFit")}
+              </p>
+              <div className="mt-1.5 flex items-center gap-2.5">
+                <BrandMark brand={recommended.brand} name={recommended.publisher} size={30} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-medium">{recommended.name}</div>
+                  <div className="text-[9.5px] text-[var(--text-muted)]">
+                    {recommended.publisher} · {recommended.params} · {recommended.preferredQuant} ·{" "}
+                    {llama.formatBytes(recommended.approxSizeBytes)}
                   </div>
                 </div>
-              )}
+                {cardAction(recommended)}
+              </div>
+            </div>
+          )}
 
-              {models.length === 0 ? (
-                <p className="py-4 text-center text-[11.5px] text-[var(--text-faint)]">
-                  {t("localModels.noModels")}
-                </p>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  {models.map((model) => (
+          {/* Library */}
+          <section>
+            <h3 className="mb-2.5 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+              <IoCloudDownloadOutline size={13} />
+              {t("localModels.library")}
+            </h3>
+
+            <div className="mb-2 flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <IoSearch
+                  size={13}
+                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--text-faint)]"
+                />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={t("localModels.searchPlaceholder")}
+                  spellCheck={false}
+                  aria-label={t("localModels.searchPlaceholder")}
+                  className="w-full rounded-md border border-(--border) bg-(--fill-1) py-2 pr-2.5 pl-8 text-[11.5px] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSearchHuggingFace()}
+                disabled={hfBusy}
+                className="shrink-0 rounded-md border border-(--border) bg-(--fill-1) px-2.5 py-2 text-[10.5px] text-[var(--text-secondary)] transition hover:border-(--border-strong) hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                {hfBusy ? t("localModels.searching") : t("localModels.searchHub")}
+              </button>
+            </div>
+
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {FILTERS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setFilter(option.id)}
+                  className={`rounded-full border px-2 py-0.5 text-[9.5px] transition ${
+                    filter === option.id
+                      ? "border-(--border-strong) bg-(--fill-2) text-[var(--text-primary)]"
+                      : "border-(--border) text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            {visible.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-(--border) px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
+                {t("localModels.noCatalogueMatch")}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {visible.map((entry) => {
+                  const fit = fitOf(entry);
+                  return (
                     <div
-                      key={model.name}
-                      className={`group flex items-center gap-2 rounded-lg border px-3 py-2 transition ${
-                        selectedModel === model.name
-                          ? "border-(--border-strong) bg-(--fill-2)"
+                      key={entry.id}
+                      className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 transition ${
+                        fit.status === "impossible"
+                          ? "border-(--border) bg-(--fill-1) opacity-70"
                           : "border-(--border) bg-(--fill-1) hover:border-(--border-strong)"
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => void handleSelect(model.name)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                      >
-                        <span
-                          className={`shrink-0 ${
-                            selectedModel === model.name ? "text-(--accent)" : "text-[var(--text-muted)]"
-                          }`}
-                        >
-                          {selectedModel === model.name ? (
-                            <IoCheckmarkCircle size={15} />
-                          ) : (
-                            <IoCube size={15} />
+                      <BrandMark brand={entry.brand} name={entry.publisher} size={32} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="truncate text-[12px] font-medium">{entry.name}</span>
+                          {recommended?.id === entry.id && (
+                            <span className="rounded-full bg-(--fill-2) px-1.5 py-0.5 text-[8.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                              {t("localModels.bestFitBadge")}
+                            </span>
                           )}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-[12px] font-medium text-[var(--text-primary)]">
-                            {model.name}
-                          </span>
-                          <span className="block text-[10px] text-[var(--text-muted)]">
-                            {model.details?.parameter_size ?? t("localModels.unknownSize")} ·{" "}
-                            {formatModelSize(model.size)}
-                          </span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(model.name)}
-                        disabled={deleting === model.name}
-                        title={t("localModels.deleteModel", { name: model.name })}
-                        className="shrink-0 rounded-md p-1.5 text-[var(--text-muted)] opacity-0 transition hover:bg-red-500/10 hover:text-[var(--danger)] group-hover:opacity-100 disabled:opacity-30"
-                      >
-                        <IoTrash size={13} />
-                      </button>
+                        </div>
+                        <div className="mt-0.5 text-[9.5px] text-[var(--text-muted)]">
+                          {entry.publisher} · {entry.params} · {entry.preferredQuant} ·{" "}
+                          {llama.formatBytes(entry.approxSizeBytes)} · {entry.license}
+                        </div>
+                        <p className="mt-1 mb-0 text-[10.5px] leading-4 text-[var(--text-secondary)]">
+                          {entry.blurb}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1.5">
+                        <FitPill fit={fit} />
+                        {cardAction(entry)}
+                      </div>
                     </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Progress for a catalogue or Hugging Face download */}
+            {(pendingId || downloadId) && progress?.id && (
+              <div className="mt-2">{renderProgress(progress)}</div>
+            )}
+
+            {/* Hugging Face results */}
+            {hfResults && (
+              <div className="mt-4 rounded-xl border border-(--border) bg-(--fill-1) p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold">
+                    {t("localModels.hfResults", { count: String(hfResults.length) })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHfResults(null);
+                      setRepo(null);
+                      setRepoFiles(null);
+                      setRepoFile(null);
+                      setRepoFit(null);
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[9.5px] text-[var(--text-muted)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                  >
+                    {t("localModels.clear")}
+                  </button>
+                </div>
+
+                <div className="flex max-h-56 flex-col gap-1 overflow-y-auto">
+                  {hfResults.map((result) => (
+                    <button
+                      key={result.id}
+                      type="button"
+                      onClick={() => void handleOpenRepo(result.id)}
+                      className={`rounded-md border px-2.5 py-1.5 text-left transition ${
+                        repo === result.id
+                          ? "border-(--border-strong) bg-(--fill-2)"
+                          : "border-(--border) hover:border-(--border-strong)"
+                      }`}
+                    >
+                      <span className="block truncate text-[10.5px] font-medium">{result.id}</span>
+                      <span className="mt-0.5 block text-[9px] text-[var(--text-muted)]">
+                        {result.architecture ?? result.pipelineTag ?? "GGUF"} ·{" "}
+                        {result.downloads.toLocaleString()} {t("localModels.downloads")}
+                        {result.license ? ` · ${result.license}` : ""}
+                      </span>
+                    </button>
                   ))}
                 </div>
-              )}
-            </section>
-          )}
 
-          {engine === "llamacpp" && (
-            <>
-              <section className="rounded-xl border border-(--border) bg-(--fill-1) p-3">
-                <div className="mb-2 flex items-center gap-2">
-                  <IoHardwareChipOutline className="text-(--accent)" size={15} />
-                  <h3 className="m-0 text-[11px] font-semibold">Your machine</h3>
-                </div>
-                {llamaHardware ? (
-                  <div className="grid grid-cols-2 gap-2 text-[10px] text-[var(--text-secondary)]">
-                    <span className="truncate" title={llamaHardware.cpuModel}>CPU · {llamaHardware.cpuModel}</span>
-                    <span>{llamaHardware.cpuCores} logical cores</span>
-                    <span>{formatModelSize(llamaHardware.ramBytes)} RAM</span>
-                    <span>{formatModelSize(llamaHardware.freeDiskBytes)} free disk</span>
-                  </div>
-                ) : (
-                  <p className="m-0 text-[10.5px] text-[var(--text-muted)]">Checking hardware…</p>
+                {repo && !repoFiles && (
+                  <p className="mt-2 mb-0 text-[10px] text-[var(--text-muted)]">{t("localModels.loadingFiles")}</p>
                 )}
-                {llamaRuntime && (
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-(--border) pt-3">
-                    <div className="text-[10.5px]">
-                      <span className={llamaRuntime.installed ? "text-[var(--success)]" : "text-[var(--text-muted)]"}>
-                        {llamaRuntime.installed ? `Runtime ${llamaRuntime.build} installed` : "Managed llama.cpp runtime"}
-                      </span>
-                      {!llamaRuntime.supported && (
-                        <p className="mb-0 mt-1 text-[var(--danger)]">No runtime build is available for this platform.</p>
-                      )}
-                    </div>
-                    {!llamaRuntime.installed && llamaRuntime.supported && (
-                      <button
-                        type="button"
-                        onClick={() => void handleInstallRuntime()}
-                        disabled={llamaBusy}
-                        className="shrink-0 rounded-md bg-(--accent) px-2.5 py-1.5 text-[10.5px] font-semibold text-(--on-accent) disabled:opacity-50"
-                      >
-                        {llamaBusy ? "Installing…" : "Install runtime"}
-                      </button>
-                    )}
-                    {llamaServer?.running && (
-                      <button
-                        type="button"
-                        onClick={() => void handleStopLlama()}
-                        disabled={llamaBusy}
-                        className="shrink-0 rounded-md border border-red-500/25 px-2.5 py-1.5 text-[10.5px] text-[var(--danger)] disabled:opacity-50"
-                      >
-                        <IoStop className="mr-1 inline" />Stop server
-                      </button>
-                    )}
-                  </div>
-                )}
-                {llamaBusy && !llamaProgress?.id && renderProgress(llamaProgress)}
-              </section>
 
-              <section>
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="m-0 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
-                    <IoCube size={13} />Local GGUF models
-                    <span className="rounded-sm bg-(--fill-2) px-1.5 py-0.5 text-[9.5px]">{llamaModels.length}</span>
-                  </h3>
-                  {llamaServer?.running && (
-                    <span className="text-[9.5px] text-[var(--success)]">Serving on {llamaServer.url}</span>
-                  )}
-                </div>
-                {llamaModels.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-(--border) px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
-                    No GGUF models yet. Search Hugging Face below to find a model that fits your machine.
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {llamaModels.map((model) => (
-                      <div key={model.id} className="flex items-center gap-2 rounded-lg border border-(--border) bg-(--fill-1) px-3 py-2">
-                        <IoCube className="shrink-0 text-[var(--text-muted)]" size={14} />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[11px] font-medium" title={model.fileName}>{model.displayName}</div>
-                          <div className="text-[9.5px] text-[var(--text-muted)]">
-                            {model.quant ?? "GGUF"} · {formatModelSize(model.size)}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleSelectLlama(model.id)}
-                          disabled={llamaBusy}
-                          className="shrink-0 rounded-md bg-(--accent) px-2.5 py-1.5 text-[10px] font-semibold text-(--on-accent) disabled:opacity-50"
-                        >
-                          {llamaServer?.modelId === model.id && llamaServer.running ? "Selected" : "Use model"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (llamaServer?.modelId === model.id && llamaServer.running) {
-                              setError("Stop the llama.cpp server before deleting its active model.");
-                              return;
-                            }
-                            try {
-                              const deleted = await llama.deleteLocalModel(model.id);
-                              if (deleted.id !== model.id) {
-                                throw new Error("The model file could not be deleted.");
-                              }
-                              await refreshLlama();
-                            } catch (e) {
-                              setError(e instanceof Error ? e.message : "Could not delete the model.");
-                            }
-                          }}
-                          disabled={llamaBusy}
-                          aria-label={`Delete ${model.displayName}`}
-                          title="Delete model"
-                          className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-[var(--danger)] disabled:opacity-40"
-                        >
-                          <IoTrash size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <section>
-                <h3 className="mb-2.5 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
-                  <IoSearch size={13} />Discover models
-                </h3>
-                <form
-                  className="mb-2 flex gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void handleSearch();
-                  }}
-                >
-                  <input
-                    type="search"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search Hugging Face GGUF models…"
-                    aria-label="Search Hugging Face GGUF models"
-                    className="min-w-0 flex-1 rounded-md border border-(--border) bg-(--fill-1) px-2.5 py-2 text-[11px] outline-none focus:border-(--border-strong)"
-                  />
-                  <button
-                    type="submit"
-                    disabled={searching}
-                    className="shrink-0 rounded-md bg-(--fill-2) px-3 py-2 text-[10.5px] font-medium disabled:opacity-50"
-                  >
-                    {searching ? "Searching…" : "Search"}
-                  </button>
-                </form>
-                {searchResults.length > 0 && (
-                  <div className="flex flex-col gap-1.5">
-                    {searchResults.map((result) => (
-                      <button
-                        key={result.id}
-                        type="button"
-                        onClick={() => void handleOpenRepo(result.id)}
-                        className={`rounded-lg border px-3 py-2 text-left transition ${
-                          selectedRepo === result.id
-                            ? "border-(--border-strong) bg-(--fill-2)"
-                            : "border-(--border) bg-(--fill-1) hover:border-(--border-strong)"
-                        }`}
-                      >
-                        <span className="block truncate text-[10.5px] font-medium">{result.id}</span>
-                        <span className="mt-0.5 block text-[9px] text-[var(--text-muted)]">
-                          {result.architecture ?? result.pipelineTag ?? "GGUF"} · {result.downloads.toLocaleString()} downloads
-                          {result.license ? ` · ${result.license}` : ""}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {selectedRepo && repoFiles && (
-                  <div className="mt-3 rounded-lg border border-(--border) bg-(--fill-1) p-3">
-                    <div className="mb-2 text-[10.5px] font-medium">{selectedRepo} · Choose a quantization</div>
+                {repo && repoFiles && repoFile && (
+                  <div className="mt-2.5 border-t border-(--border) pt-2.5">
+                    <label className="mb-1 block text-[9.5px] text-[var(--text-muted)]">
+                      {t("localModels.quantization")}
+                    </label>
                     <select
-                      value={selectedFile?.name ?? ""}
+                      value={repoFile.name}
                       onChange={(event) => {
-                        const file = repoFiles.files.find((candidate) => candidate.name === event.target.value);
-                        if (file) void handleChooseFile(file);
+                        const next = repoFiles.files.find((file) => file.name === event.target.value);
+                        if (next) handlePickRepoFile(next);
                       }}
-                      className="w-full rounded-md border border-(--border) bg-(--bg-panel) px-2 py-2 text-[10px] outline-none"
+                      className="w-full rounded-md border border-(--border) bg-[var(--bg-panel)] px-2 py-1.5 text-[10.5px] outline-none"
                     >
                       {repoFiles.files.map((file) => (
                         <option key={file.name} value={file.name}>
-                          {file.quant ?? "GGUF"} · {file.name.split("/").at(-1)} · {formatModelSize(file.size)}
+                          {file.quant ?? "GGUF"} · {file.name.split("/").at(-1)} ·{" "}
+                          {llama.formatBytes(file.size)}
                         </option>
                       ))}
                     </select>
-                    {fit && selectedFile && (
-                      <div className={`mt-2 rounded-md px-2.5 py-2 text-[9.5px] ${
-                        fit.status === "ok" ? "bg-emerald-500/10 text-[var(--success)]" :
-                        fit.status === "tight" || fit.status === "risky" ? "bg-amber-500/10 text-[var(--warning)]" :
-                        fit.status === "impossible" ? "bg-red-500/10 text-[var(--danger)]" :
-                        "bg-(--fill-2) text-[var(--text-secondary)]"
-                      }`}>
-                        <span className="font-semibold">{fit.status.toUpperCase()}</span>
-                        {fit.reason && <span> · {fit.reason}</span>}
+
+                    {repoFit && (
+                      <div className="mt-2 flex items-center gap-2">
+                        <FitPill fit={repoFit} />
+                        {repoFit.reason && (
+                          <span className="text-[9.5px] leading-4 text-[var(--text-muted)]">{repoFit.reason}</span>
+                        )}
                       </div>
                     )}
+
                     <button
                       type="button"
-                      onClick={() => void handleDownload()}
-                      disabled={!selectedFile || !fit?.canRun || llamaBusy}
+                      onClick={() => void handleDownloadRepoFile()}
+                      disabled={!repoFit?.canRun || downloadId !== null}
                       className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md bg-(--accent) px-3 py-2 text-[10.5px] font-semibold text-(--on-accent) disabled:opacity-45"
                     >
                       <IoCloudDownloadOutline size={13} />
-                      {llamaBusy ? "Working…" : "Download model"}
+                      {downloadId ? t("localModels.downloading") : t("localModels.downloadModel")}
                     </button>
                   </div>
                 )}
-                {selectedRepo && !repoFiles && <p className="text-[10px] text-[var(--text-muted)]">Loading repository files…</p>}
-                {llamaProgress?.id && downloadId && (
-                  <div className="mt-2">
-                    {renderProgress(llamaProgress)}
-                    <button
-                      type="button"
-                      onClick={() => void handleCancelDownload()}
-                      className="mt-1 rounded px-2 py-1 text-[9.5px] text-[var(--danger)] hover:bg-red-500/10"
-                    >
-                      Cancel download
-                    </button>
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-
-          {/* How it works */}
-          {engine === "ollama" && <section>
-            <h3 className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
-              {t("localModels.howItWorks")}
-            </h3>
-            <p className="m-0 text-[11px] leading-5 text-[var(--text-secondary)]">
-              {t("localModels.howItWorksDesc")}
-            </p>
-          </section>}
+              </div>
+            )}
+          </section>
         </div>
       </main>
     </div>

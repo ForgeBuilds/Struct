@@ -7,7 +7,13 @@
  */
 const { app } = require('electron')
 const { spawn } = require('node:child_process')
-const { createWriteStream, existsSync, chmodSync, createReadStream } = require('node:fs')
+const {
+  createWriteStream,
+  existsSync,
+  chmodSync,
+  createReadStream,
+  readFileSync,
+} = require('node:fs')
 const {
   mkdir,
   mkdtemp,
@@ -38,6 +44,30 @@ const inflateRaw = promisify(zlib.inflateRaw)
 const LLAMA_CPP_REPO = 'ggml-org/llama.cpp'
 const USER_AGENT = 'Struct/1.0 (+https://github.com/Lumorix-studios/Struct)'
 const modelDownloads = new Map()
+
+/** Port the managed `llama-server` listens on. Matches the provider's default. */
+const DEFAULT_PORT = 18080
+const MAX_LOG_LINES = 200
+
+/** Live `llama-server` process plus the last lines it printed. */
+const server = {
+  proc: null,
+  port: 0,
+  modelId: null,
+  modelPath: null,
+  startedAt: 0,
+  logs: [],
+}
+
+/** Append one line of server output, keeping the tail bounded. */
+function pushLog(line) {
+  const text = String(line).trim()
+  if (!text) return
+  server.logs.push(text)
+  if (server.logs.length > MAX_LOG_LINES) {
+    server.logs.splice(0, server.logs.length - MAX_LOG_LINES)
+  }
+}
 
 /* ── paths ─────────────────────────────────────────────────────────────── */
 
@@ -70,6 +100,7 @@ function serverBinaryPath() {
  */
 async function detectHardware() {
   const cpus = os.cpus() || []
+  const cpu = cpus[0] || {}
   let freeDiskBytes = 0
   try {
     await mkdir(modelsDir(), { recursive: true })
@@ -78,12 +109,17 @@ async function detectHardware() {
   } catch {
     freeDiskBytes = 0
   }
-  const arch = cpus.length ? cpus[0].arch : process.arch
+  // `cpus()[0].arch` is missing on some Node builds (notably Linux), so fall
+  // back to the process architecture and normalise the common aliases.
+  const reportedArch = cpu.arch || process.arch
+  const arch =
+    reportedArch === 'x86_64' ? 'x64' : reportedArch === 'aarch64' ? 'arm64' : reportedArch
+  const features = Array.isArray(cpu.features) ? cpu.features : []
   return {
     platform: process.platform,
     arch,
     osArch: process.arch,
-    cpuModel: cpus.length ? cpus[0].model.trim() : 'unknown',
+    cpuModel: cpu.model ? cpu.model.trim() : 'unknown',
     cpuCores: cpus.length,
     ramBytes: os.totalmem(),
     freeRamBytes: os.freemem(),
@@ -91,12 +127,25 @@ async function detectHardware() {
     /** llama.cpp CPU builds need a 64-bit host (x86_64 / arm64). */
     supportedArch: arch === 'x64' || arch === 'arm64',
     /** True when the host exposes AVX2 (x64) — noticeably faster inference. */
-    hasAvx2:
-      arch === 'x64' &&
-      typeof (cpus[0] || {}).features === 'object' &&
-      Array.isArray((cpus[0] || {}).features) &&
-      cpus[0].features.includes('avx2'),
+    hasAvx2: detectAvx2(arch, features),
   }
+}
+
+/**
+ * Node only exposes CPU flags on some platforms; on Linux read `/proc/cpuinfo`
+ * so the hardware panel does not claim AVX2 is missing on every machine.
+ */
+function detectAvx2(arch, features) {
+  if (arch !== 'x64') return false
+  if (features.includes('avx2')) return true
+  if (process.platform === 'linux') {
+    try {
+      return /\bavx2\b/.test(readFileSync('/proc/cpuinfo', 'utf8'))
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 /* ── HTTP helpers ─────────────────────────────────────────────────────── */
@@ -793,32 +842,50 @@ async function waitForReady(port, timeoutMs = 120000) {
 }
 
 /**
+ * Recover the Hugging Face repository and a readable model name from the
+ * on-disk file name written by `downloadModel` (`owner--repo--file.gguf`).
+ */
+function describeModelFile(fileName) {
+  const stem = fileName.replace(/\.gguf$/i, '')
+  const parts = stem.split('--')
+  let repoId = null
+  let rest = stem
+  if (parts.length >= 3 && parts[0] && parts[1]) {
+    repoId = `${parts[0]}/${parts[1]}`
+    rest = parts.slice(2).join('--')
+  }
+  const displayName = rest
+    .replace(/[.-](IQ\d(?:_\w+)?|Q\d(?:_[A-Z0-9]+)*|F16|BF16|F32|TQ\d_\w+|MXFP\d+)$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return { repoId, displayName: displayName || stem, quant: quantizationOf(fileName) }
+}
+
+/**
  * List local GGUF model files installed in the model directory.
  */
 async function listLocalModels() {
-  const modelsDir = modelsDir()
+  const dir = modelsDir()
   let files = []
   try {
-    const entries = await readdir(modelsDir, { withFileTypes: true })
+    const entries = await readdir(dir, { withFileTypes: true })
     for (const entry of entries) {
-      if (entry.isFile()) {
-        const stat = await stat(join(modelsDir, entry.name))
-        files.push({
-          id: entry.name,
-          path: join(modelsDir, entry.name),
-          fileName: entry.name,
-          repoId: null,
-          displayName: entry.name,
-          quant: null,
-          size: stat.size,
-          modifiedAt: stat.mtimeMs,
-        })
-      }
+      if (!entry.isFile() || !/\.gguf$/i.test(entry.name)) continue
+      const info = await stat(join(dir, entry.name))
+      files.push({
+        id: entry.name,
+        path: join(dir, entry.name),
+        fileName: entry.name,
+        ...describeModelFile(entry.name),
+        size: info.size,
+        modifiedAt: info.mtimeMs,
+      })
     }
   } catch {
-    // If we can't read the directory, return empty list
+    // If we can't read the directory, return an empty list.
   }
-  return files
+  return files.sort((a, b) => b.modifiedAt - a.modifiedAt)
 }
 
 /**
@@ -907,8 +974,8 @@ async function deleteLocalModel(id) {
   if (typeof id !== 'string' || id.length > 255 || !/^[^/\\]+\.gguf$/i.test(id)) {
     throw new Error('Invalid local model ID.')
   }
-  const modelsDir = modelsDir()
-  const modelPath = join(modelsDir, id)
+  const dir = modelsDir()
+  const modelPath = join(dir, id)
   try {
     await rm(modelPath)
     return { id }
@@ -920,12 +987,13 @@ async function deleteLocalModel(id) {
 /** Get the status of the running llama-server. */
 function serverStatus() {
   return {
-    running: server.proc && server.proc.exitCode === null,
+    running: server.proc !== null && server.proc.exitCode === null,
     port: server.port || 0,
     url: server.port ? `http://127.0.0.1:${server.port}` : null,
     modelId: server.modelId || null,
     modelPath: server.modelPath || null,
     startedAt: server.startedAt || 0,
+    logs: server.logs.slice(-80),
   }
 }
 

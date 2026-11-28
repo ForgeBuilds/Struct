@@ -31,10 +31,7 @@ import {
   type McpServerConfig,
   type DiscoveredServer
 } from "../mcp";
-import { 
-  findAvailableOllamaPort 
-} from "../serverManager";
-import { ensureOllamaReady, type LocalModelSelection } from "../localModels";
+import type { LocalModelSelection } from "../localModels";
 import LocalModels from "../../components/LocalModels";
 import AccountSection from "./AccountSection";
 import type { NeoUser, Profile as AccountProfile } from "../lib/auth";
@@ -582,8 +579,7 @@ export default function SettingsPanel({
   const refreshAccount = useCallback(() => onAccountRefresh?.(), [onAccountRefresh]);
   // --- AI settings state (mirrors the previous chat settings sidebar) ---
   const [showAiKey, setShowAiKey] = useState(false);
-  const [showLocalModels, setShowLocalModels] = useState(false);
-  const [providerCheckBusy, setProviderCheckBusy] = useState(false);
+  const [showLocalModels, setShowLocalModels] = useState(false);  const [providerCheckBusy, setProviderCheckBusy] = useState(false);
   const [providerCheckResult, setProviderCheckResult] = useState<{
     message: string;
     ok: boolean;
@@ -725,9 +721,6 @@ export default function SettingsPanel({
       setByokBusy(false);
     }
   };
-
-  const [isCheckingPorts, setIsCheckingPorts] = useState(false);
-  const [discoveredPort, setDiscoveredPort] = useState<string | null>(null);
 
   // --- Dashboard (token usage + rate limits) state ---
   const [usageTick, setUsageTick] = useState(0);
@@ -1382,7 +1375,6 @@ export default function SettingsPanel({
                       }}
                       selectedModel={aiSettings.model}
                     />
-                  
                 </div>
               ) : (
               <div>
@@ -1460,61 +1452,14 @@ export default function SettingsPanel({
                   </div>
                 )}
                 <Row title={t("settings.localModelsRow")} description={t("settings.localModelsDesc")}>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowLocalModels(true)}
-                      className="bg-(--fill-1) shrink-0 rounded-md  px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
-                    >
-                      {t("settings.browse")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setIsCheckingPorts(true);
-                        try {
-                          const startupError = await ensureOllamaReady();
-                          if (startupError) {
-                            setDiscoveredPort(startupError);
-                          } else {
-                            const port = await findAvailableOllamaPort();
-                            if (port) {
-                              setDiscoveredPort(port);
-                              updateAi("baseUrl", port);
-                            } else {
-                              setDiscoveredPort(t("settings.noOllama"));
-                            }
-                          }
-                        } catch (error) {
-                          setDiscoveredPort(
-                            error instanceof Error ? error.message : String(error)
-                          );
-                        } finally {
-                          setIsCheckingPorts(false);
-                        }
-                      }}
-                      disabled={isCheckingPorts}
-                      className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
-                    >
-                      {isCheckingPorts ? t("settings.scanningDots") : t("settings.autoDetect")}
-                    </button>
-                  </div>
-                </Row>
-                {discoveredPort && (
-                  <p
-                    className={`mb-3 text-[10px] ${
-                      discoveredPort === t("settings.noOllama") ||
-                      discoveredPort.toLowerCase().includes("could not") ||
-                      discoveredPort.toLowerCase().includes("install")
-                        ? "text-[var(--danger)]"
-                        : "text-[var(--success)]"
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => setShowLocalModels(true)}
+                    className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                   >
-                    {discoveredPort === t("settings.noOllama")
-                      ? t("settings.ollamaNotFound")
-                      : t("settings.ollamaConnected", { port: discoveredPort })}
-                  </p>
-                )}
+                    {t("settings.browse")}
+                  </button>
+                </Row>
                 <SectionTitle>{t("settings.secConnection")}</SectionTitle>
                 <Row title={t("settings.apiEndpoint")} description={t("settings.apiEndpointDesc")}>
                   <div className="flex items-center gap-1.5">
