@@ -4,7 +4,8 @@
  */
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useTranslation } from "../i18n";
-import { SEASONAL_THEMES, seasonalThemeForDate, type SeasonalPaletteMode } from "../themes/registry";
+// Temporaily removing seasonal themes
+// import { SEASONAL_THEMES, seasonalThemeForDate, type SeasonalPaletteMode } from "../themes/registry";
 import {
   ACCENT_SWATCHES,
   DEFAULT_UI_SETTINGS,
@@ -1043,30 +1044,30 @@ export default function SettingsPanel({
   const usageSnapshot = getUsageSnapshot();
   void usageTick;
   const activeMeta = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
-  const autoSeasonalTheme = seasonalThemeForDate();
-  const selectedSeasonalTheme = SEASONAL_THEMES.some(
-    (theme) => theme.id === settings.seasonalThemeId,
-  )
-    ? settings.seasonalThemeId
-    : DEFAULT_UI_SETTINGS.seasonalThemeId;
-  const selectedSeasonalDefinition =
-    SEASONAL_THEMES.find((theme) => theme.id === selectedSeasonalTheme) ?? null;
-  const seasonalDescription =
-    settings.seasonalThemeMode === "off"
-      ? t("settings.seasonalThemeDesc")
-      : settings.seasonalThemeMode === "auto"
-        ? autoSeasonalTheme
-          ? `Automatic · ${autoSeasonalTheme.description}`
-          : t("settings.seasonalThemeDesc")
-        : selectedSeasonalDefinition
-          ? selectedSeasonalDefinition.description
-          : t("settings.seasonalThemeDesc");
-  const seasonalValue =
-    settings.seasonalThemeMode === "off"
-      ? "off"
-      : settings.seasonalThemeMode === "auto"
-        ? "auto"
-        : `theme:${selectedSeasonalTheme}`;
+  // const autoSeasonalTheme = seasonalThemeForDate();
+  // const selectedSeasonalTheme = SEASONAL_THEMES.some(
+  //   (theme) => theme.id === settings.seasonalThemeId,
+  // )
+  //   ? settings.seasonalThemeId
+  //   : DEFAULT_UI_SETTINGS.seasonalThemeId;
+  // const selectedSeasonalDefinition =
+  //   SEASONAL_THEMES.find((theme) => theme.id === selectedSeasonalTheme) ?? null;
+  // // const seasonalDescription =
+  //   settings.seasonalThemeMode === "off"
+  //     ? t("settings.seasonalThemeDesc")
+  //     : settings.seasonalThemeMode === "auto"
+  //       ? autoSeasonalTheme
+  //         ? `Automatic · ${autoSeasonalTheme.description}`
+  //         : t("settings.seasonalThemeDesc")
+  //       : selectedSeasonalDefinition
+  //         ? selectedSeasonalDefinition.description
+  //         : t("settings.seasonalThemeDesc");
+  // const seasonalValue =
+  //   settings.seasonalThemeMode === "off"
+  //     ? "off"
+  //     : settings.seasonalThemeMode === "auto"
+  //       ? "auto"
+  //       : `theme:${selectedSeasonalTheme}`;
   return (
     <div
       className="dialog-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-(--scrim) p-2 sm:p-6"
@@ -1234,7 +1235,7 @@ export default function SettingsPanel({
                   <Toggle checked={settings.glass ?? true} onChange={(v) => onChange({ glass: v })} />
                 </Row>
 
-                <SectionTitle>{t("settings.seasonalSection")}</SectionTitle>
+                {/* <SectionTitle>{t("settings.seasonalSection")}</SectionTitle>
                 <Row
                   title={t("settings.seasonal")}
                   description={seasonalDescription}
@@ -1267,8 +1268,8 @@ export default function SettingsPanel({
                       </option>
                     ))}
                   </select>
-                </Row>
-                <Row
+                </Row> */}
+                {/* <Row
                   title={t("settings.seasonalDecorations")}
                   description={t("settings.seasonalDecorationsDesc")}
                 >
@@ -1276,17 +1277,17 @@ export default function SettingsPanel({
                     checked={settings.seasonalDecorations}
                     onChange={(v) => onChange({ seasonalDecorations: v })}
                   />
-                </Row>
+                </Row> */}
 
                 <div className="py-4">
-                  <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                  {/* <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
                     {t("settings.seasonalPalettes")}
                   </p>
                   <p className="mt-0.5 text-[11px] leading-4 text-[var(--text-muted)]">
                     {t("settings.seasonalPalettesDesc")}
-                  </p>
+                  </p> */}
                   <div className= "w-45">
-                    {SEASONAL_THEMES.map((theme) => {
+                    {/* {SEASONAL_THEMES.map((theme) => {
                       const palette = settings.seasonalPalettes?.[theme.id] ?? "auto";
                       return (
                         <label
@@ -1315,7 +1316,7 @@ export default function SettingsPanel({
                           </select>
                         </label>
                       );
-                    })}
+                    })} */}
                   </div>
                 </div>
 

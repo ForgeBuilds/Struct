@@ -321,7 +321,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
         onClick={() => setView("freecad")}
         className="flex items-center gap-3 rounded-md border-(--border) bg-(--fill-0) px-3 py-2.5 text-left transition hover:bg-(--fill-2) w-50"
       >
-        <img src={freecadIcon} alt="" className="h-8 w-8 shrink-0" />
+        <img src={freecadIcon} alt="" className="h-10 w-8 shrink-0" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[12.5px] font-medium text-[var(--text-primary)]">
             FreeCAD
