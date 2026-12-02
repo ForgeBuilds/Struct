@@ -213,11 +213,11 @@ function TokenShareRing({
   const boundedPercent = Math.max(0, Math.min(100, percent));
   return (
     <div
-      className="flex items-center gap-3 rounded-lg border border-(--border) bg-(--fill-1) px-3 py-2.5"
+      className="flex items-center gap-2 rounded-lg bg-(--fill-0) px-3 py-2.5"
       role="img"
       aria-label={`${label}: ${boundedPercent}%, ${tokens.toLocaleString()} tokens`}
     >
-      <svg viewBox="0 0 72 72" className="h-16 w-16 shrink-0 -rotate-90">
+      <svg viewBox="0 0 72 72" className="h-26 w-26 shrink-0 -rotate-90">
         <circle cx="36" cy="36" r={radius} fill="none" stroke="var(--fill-3)" strokeWidth="7" />
         <circle
           cx="36"
