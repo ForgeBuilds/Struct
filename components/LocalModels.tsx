@@ -9,10 +9,10 @@ import {
   IoClose,
   IoCloudDownloadOutline,
   IoCube,
-  IoHardwareChipOutline,
+  // IoHardwareChipOutline,
   IoRefresh,
   IoSearch,
-  IoServer,
+  // IoServer,
   IoStop,
   IoTrash,
 } from "react-icons/io5";
@@ -66,7 +66,7 @@ function FitPill({ fit }: { fit: FitEstimate }) {
   return (
     <span
       title={fit.reason ?? undefined}
-      className={`whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium ${fitTone(fit.status)}`}
+      className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${fitTone(fit.status)}`}
     >
       {FIT_LABELS[fit.status]}
     </span>
@@ -377,7 +377,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
             ? t("localModels.cancelled")
             : t("localModels.downloading");
     return (
-      <div className="rounded-lg border border-(--border) bg-(--fill-1) p-3">
+      <div className="rounded-lg  bg-(--fill-1) p-3">
         <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-secondary)]">
           <span>{label}</span>
           {value.total > 0 && (
@@ -446,8 +446,8 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
   /* ── layout ──────────────────────────────────────────────────────── */
 
   return (
-    <div className="flex h-full w-full flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]">
-      <header className="flex h-10 shrink-0 items-center justify-between border-b border-(--border) px-3">
+    <div className="flex h-full w-full flex-col bg-[var(--bg-panel)] text-[var(--text-primary)] rounded-lg">
+      <header className="flex h-10 shrink-0 items-center justify-between px-3">
         <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
           {t("localModels.title")}
         </span>
@@ -481,17 +481,17 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="flex flex-col gap-4 px-4 py-4">
           {!native && (
-            <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-[11.5px] leading-5 text-[var(--warning)]">
+            <div className="rounded-lg  bg-amber-500/10 px-3 py-2.5 text-[11.5px] leading-5 text-[var(--warning)]">
               {t("localModels.desktopOnly")}
             </div>
           )}
 
           {/* Machine + runtime */}
-          <section className="rounded-xl border border-(--border) bg-(--fill-1) p-3">
+          <section className="rounded-xl  bg-(--fill-1) p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <IoHardwareChipOutline className="text-(--accent)" size={15} />
-                <h3 className="m-0 text-[11px] font-semibold">{t("localModels.machine")}</h3>
+                {/* <IoHardwareChipOutline className="text-(--accent)" size={15} /> */}
+                <h3 className="m-0 text-[11px] font-semibold">Your workstation</h3>
               </div>
               {loading && <span className="text-[9.5px] text-[var(--text-muted)]">{t("localModels.scanning")}</span>}
             </div>
@@ -515,14 +515,14 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
               )
             )}
 
-            <div className="mt-3 flex items-center justify-between gap-2 border-t border-(--border) pt-3">
+            <div className="mt-3 flex items-center justify-between gap-2 pt-3">
               <div className="min-w-0 text-[10.5px]">
                 <span
                   className={`flex items-center gap-1.5 ${
                     runtime?.installed ? "text-[var(--success)]" : "text-[var(--text-muted)]"
                   }`}
                 >
-                  <IoServer size={12} />
+                  {/* <IoServer size={12} /> */}
                   {runtime?.installed
                     ? t("localModels.runtimeReady", { build: runtime.build })
                     : t("localModels.runtimeMissing")}
@@ -544,7 +544,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
             </div>
 
             {server?.running && (
-              <div className="mt-3 flex items-center justify-between gap-2 border-t border-(--border) pt-3">
+              <div className="mt-3 flex items-center justify-between gap-2  pt-3">
                 <span className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-[var(--success)]">
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
                   <span className="truncate">{t("localModels.servingOn", { url: server.url ?? "" })}</span>
@@ -553,7 +553,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                   type="button"
                   onClick={() => void handleStopServer()}
                   disabled={stopping}
-                  className="flex shrink-0 items-center gap-1 rounded-md border border-red-500/25 px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--danger)] transition hover:bg-red-500/10 disabled:opacity-50"
+                  className="flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--danger)] transition hover:bg-red-500/10 disabled:opacity-50"
                 >
                   <IoStop size={11} />
                   {stopping ? t("localModels.stopping") : t("localModels.stopServer")}
@@ -601,7 +601,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                   return (
                     <div
                       key={model.id}
-                      className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 transition ${
+                      className={`flex items-center gap-2.5 rounded-lg px-3 py-2 transition ${
                         isActive
                           ? "border-(--border-strong) bg-(--fill-2)"
                           : "border-(--border) bg-(--fill-1)"
@@ -610,7 +610,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                       <BrandMark
                         brand={entry?.brand}
                         name={entry?.publisher ?? model.displayName}
-                        size={28}
+                        size={34}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[11.5px] font-medium" title={model.fileName}>
@@ -652,7 +652,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
 
           {/* Recommended banner */}
           {recommended && !isInstalled(recommended) && (
-            <div className="rounded-xl border border-(--border) bg-(--fill-1) px-3 py-2.5">
+            <div className="rounded-xl bg-(--fill-1) px-3 py-2.5">
               <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[var(--text-muted)]">
                 {t("localModels.bestFit")}
               </p>
@@ -690,89 +690,26 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                   placeholder={t("localModels.searchPlaceholder")}
                   spellCheck={false}
                   aria-label={t("localModels.searchPlaceholder")}
-                  className="w-full rounded-md border border-(--border) bg-(--fill-1) py-2 pr-2.5 pl-8 text-[11.5px] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                  className="w-full rounded-md  bg-(--fill-1) py-2 pr-2.5 pl-8 text-[11.5px] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => void handleSearchHuggingFace()}
                 disabled={hfBusy}
-                className="shrink-0 rounded-md border border-(--border) bg-(--fill-1) px-2.5 py-2 text-[10.5px] text-[var(--text-secondary)] transition hover:border-(--border-strong) hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="shrink-0 rounded-md  bg-(--fill-1) px-2.5 py-2 text-[10.5px] text-[var(--text-secondary)] transition hover:border-(--border-strong) hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                {hfBusy ? t("localModels.searching") : t("localModels.searchHub")}
+                {hfBusy ? "Searching" : "Search"}
               </button>
             </div>
-
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              {FILTERS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setFilter(option.id)}
-                  className={`rounded-full border px-2 py-0.5 text-[9.5px] transition ${
-                    filter === option.id
-                      ? "border-(--border-strong) bg-(--fill-2) text-[var(--text-primary)]"
-                      : "border-(--border) text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
-            {visible.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-(--border) px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
-                {t("localModels.noCatalogueMatch")}
-              </p>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {visible.map((entry) => {
-                  const fit = fitOf(entry);
-                  return (
-                    <div
-                      key={entry.id}
-                      className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 transition ${
-                        fit.status === "impossible"
-                          ? "border-(--border) bg-(--fill-1) opacity-70"
-                          : "border-(--border) bg-(--fill-1) hover:border-(--border-strong)"
-                      }`}
-                    >
-                      <BrandMark brand={entry.brand} name={entry.publisher} size={32} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="truncate text-[12px] font-medium">{entry.name}</span>
-                          {recommended?.id === entry.id && (
-                            <span className="rounded-full bg-(--fill-2) px-1.5 py-0.5 text-[8.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
-                              {t("localModels.bestFitBadge")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 text-[9.5px] text-[var(--text-muted)]">
-                          {entry.publisher} · {entry.params} · {entry.preferredQuant} ·{" "}
-                          {llama.formatBytes(entry.approxSizeBytes)} · {entry.license}
-                        </div>
-                        <p className="mt-1 mb-0 text-[10.5px] leading-4 text-[var(--text-secondary)]">
-                          {entry.blurb}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 flex-col items-end gap-1.5">
-                        <FitPill fit={fit} />
-                        {cardAction(entry)}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Progress for a catalogue or Hugging Face download */}
+          {/* Progress for a catalogue or Hugging Face download */}
             {(pendingId || downloadId) && progress?.id && (
               <div className="mt-2">{renderProgress(progress)}</div>
             )}
 
             {/* Hugging Face results */}
             {hfResults && (
-              <div className="mt-4 rounded-xl border border-(--border) bg-(--fill-1) p-3">
+              <div className="mt-4 rounded-xl bg-(--fill-1) p-3">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-[10.5px] font-semibold">
                     {t("localModels.hfResults", { count: String(hfResults.length) })}
@@ -829,7 +766,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                         const next = repoFiles.files.find((file) => file.name === event.target.value);
                         if (next) handlePickRepoFile(next);
                       }}
-                      className="w-full rounded-md border border-(--border) bg-[var(--bg-panel)] px-2 py-1.5 text-[10.5px] outline-none"
+                      className="w-full rounded-md bg-[var(--bg-panel)] px-2 py-1.5 text-[10.5px] outline-none"
                     >
                       {repoFiles.files.map((file) => (
                         <option key={file.name} value={file.name}>
@@ -861,6 +798,71 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                 )}
               </div>
             )}
+            
+            <div className="mb-5 my-10 flex flex-wrap gap-1.5">
+              
+              {FILTERS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setFilter(option.id)}
+                  className={`rounded-full px-2 py-0.5 text-[9.5px] transition ${
+                    filter === option.id
+                      ? "border-(--border-strong) bg-(--fill-2) text-[var(--text-primary)]"
+                      : "border-(--border) text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            {visible.length === 0 ? (
+              <p className="rounded-lg  px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
+                {t("localModels.noCatalogueMatch")}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {visible.map((entry) => {
+                  const fit = fitOf(entry);
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`flex items-start gap-2.5 rounded-lg px-3 py-2.5 transition ${
+                        fit.status === "impossible"
+                          ? "border-(--border) bg-(--fill-0) opacity-70 hover:bg-(--fill-1)"
+                          : "border-(--border) bg-(--fill-0) hover:bg-(--fill-1))"
+                      }`}
+                    >
+                      <BrandMark brand={entry.brand} name={entry.publisher} size={32} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="truncate text-[12px] font-medium">{entry.name}</span>
+                          {recommended?.id === entry.id && (
+                            <span className="rounded-full bg-(--fill-2) px-1.5 py-0.5 text-[8.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                              {t("localModels.bestFitBadge")}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[9.5px] text-[var(--text-muted)]">
+                          {entry.publisher} · {entry.params} · {entry.preferredQuant} ·{" "}
+                          {llama.formatBytes(entry.approxSizeBytes)} · {entry.license}
+                        </div>
+                        <p className="mt-1 mb-0 text-[10.5px] leading-4 text-[var(--text-secondary)]">
+                          {entry.blurb}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1.5">
+                        <FitPill fit={fit} />
+                        {cardAction(entry)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            
           </section>
         </div>
       </main>
