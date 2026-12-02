@@ -2079,7 +2079,7 @@ export default function SettingsPanel({
                             {dailyPct}%
                           </span>
                         </div>
-                        <div className="h-2.5 w-full rounded-full bg-(--fill-2)">
+                        <div className="h-2.5 w-full rounded-full bg-(--fill-0)">
                           <div
                             className="h-full rounded-full transition-all"
                             style={{
@@ -2159,7 +2159,7 @@ export default function SettingsPanel({
                     {usageSnapshot.recent.slice(0, 8).map((r, i) => (
                       <div
                         key={`${r.at}-${i}`}
-                        className="flex items-center justify-between border-b border-rose-400 px-3 py-1.5 text-[11px]"
+                        className="flex items-center justify-between  px-3 py-1.5 text-[11px]"
                       >
                         <span className="min-w-0 truncate text-[var(--text-primary)]">
                           {r.provider} · {r.model}
