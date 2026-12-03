@@ -27,10 +27,10 @@ import {
   //HelpCircleIcon,
   Mic01Icon,
   PlusSignIcon,
-  SparklesIcon,
   Tick02Icon,
   
 } from '@hugeicons/core-free-icons';
+import { IoInformation, IoInformationOutline, IoSpeedometerOutline } from 'react-icons/io5';
 
 export interface PromptBarSource {
   key: string;
@@ -245,7 +245,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   background = '#090909fb',
   color = '#f9f4f4',
   menuBackground = '#323236',
-  sparkColor = '#49d7ce',
+  sparkColor = '#91ff01',
   sparkBoost = 3,
   width,
   radius = 16,
@@ -663,7 +663,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   className="ml-auto inline-flex [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]"
                   title={t('promptBar.effortTooltip')}
                 >
-                  {/* <HugeiconsIcon icon={HelpCircleIcon} size={14} strokeWidth={1.8} /> */}
+                  {/* ik i didnt need a button but it doesnt matter*/}
+                  <button className = "hover:bg-(--fill-3) rounded-2xl">
+                  <IoInformationOutline size= {20}/>
+                  </button>
                 </span>
               </div>
               <div className="mt-3 flex justify-between text-[12px] leading-4 [color:color-mix(in_srgb,var(--pb-ink)_55%,transparent)]">
@@ -891,7 +894,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               }}
             >
               <span className="inline-flex flex-none">
-                <HugeiconsIcon icon={SparklesIcon} size={13} strokeWidth={2} />
+                <IoSpeedometerOutline/>
               </span>
               <span className="min-w-0 truncate">{level}</span>
             </button>

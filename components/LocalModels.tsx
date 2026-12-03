@@ -262,6 +262,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
       flashSuccess(t("localModels.nowServing", { name: model.displayName }));
       await refresh();
     }
+    alert("Local models can take longer to respond")
   };
 
   const handleStopServer = async () => {
