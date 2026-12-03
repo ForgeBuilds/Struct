@@ -11,9 +11,17 @@ interface Tab2Props {
 export default function Tab2({ isOpen, onClose }: Tab2Props) {
   const [rating, setRating] = useState(0);
   const [hover, setHover] = useState(0);
-  void setRating;
   const { reportError } = useErrorHandler();
-//laziest way to send stars ik
+
+  const saveDismissTimestamp = () => {
+    localStorage.setItem("rateUsTimestamp", Date.now().toString());
+  };
+
+  const handleClose = () => {
+    saveDismissTimestamp();
+    onClose();
+  };
+
   const openFeedback = async () => {
     try {
       await openUrl("mailto:madhusudhant207@gmail.com");
@@ -27,7 +35,7 @@ export default function Tab2({ isOpen, onClose }: Tab2Props) {
   return (
     <div
       className="dialog-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6"
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+      onClick={(e) => e.target === e.currentTarget && handleClose()}
     >
       <div className="w-full max-w-md overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
         {/* Header */}
@@ -50,6 +58,7 @@ export default function Tab2({ isOpen, onClose }: Tab2Props) {
                 key={star}
                 onClick={() => {
                   setRating(star);
+                  saveDismissTimestamp();
                   void openFeedback();
                 }}
                 onMouseEnter={() => setHover(star)}
@@ -74,10 +83,10 @@ export default function Tab2({ isOpen, onClose }: Tab2Props) {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between  px-5 py-3">
+        <div className="flex items-center justify-between px-5 py-3">
           <span className="text-[10.5px] text-[var(--text-muted)]">© 2026 ForgeBuilds</span>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="rounded-md bg-(--accent) px-3.5 py-1.5 text-[12px] font-semibold text-(--on-accent) transition hover:opacity-90"
           >
             Close

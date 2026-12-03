@@ -9,6 +9,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
+    "preview:ui": "vite --open /preview.html",
     "dev:electron": "node scripts/electron-dev.mjs",
     "check:supabase-env": "node scripts/check-supabase-env.mjs",
     "build": "npm run build:freellmapi && npm run build:freecad && tsc -b && vite build",

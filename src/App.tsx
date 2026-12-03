@@ -51,6 +51,7 @@ import {
   type UpdateCheckResult,
 } from "./lib/updateCheck";
 import UpdateNotification from "../components/UpdateNotification";
+import QNA, { type QnaAnswer, type QnaQuestion } from "./utils/QNA";
 import PromptBar from "../components/PromptBar";
 import BrowserPreview from "./components/BrowserPreview";
 import { normalizeBrowserPreviewUrl, type BrowserPreviewTab } from "./browserPreview";
@@ -328,6 +329,16 @@ function MessageAction({
 }
 
 export default function App() {
+ useEffect(() => {
+  const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
+  const lastDismissed = localStorage.getItem("rateUsTimestamp");
+
+  if (!lastDismissed || Date.now() - Number(lastDismissed) > ONE_MONTH_MS) {
+    setTab2Open(true);
+  }
+}, []);
+
+
   // const [onOpenTerminal, setOpenTerminal] = useState(false);
   // Which tab of the bottom dock is visible (terminal/problems/debug/…).
   // const [panelTab, setPanelTab] = useState<PanelTab>("terminal");
@@ -409,11 +420,18 @@ export default function App() {
   const [activities, setActivities] = useState<AgenticActivityType[]>([]);
   const [pendingApproval, setPendingApproval] =
     useState<AgenticActivityType | null>(null);
+  // Clarifying question the agent is waiting on (rendered by <QNA>).
+  const [pendingQuestion, setPendingQuestion] = useState<QnaQuestion | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Resolver for the pending destructive-tool approval dialog.
   const approvalRef = useRef<{
     id: string;
     resolve: (approved: boolean) => void;
+  } | null>(null);
+  // Resolver for the pending ask_user question.
+  const questionRef = useRef<{
+    id: string;
+    resolve: (answer: QnaAnswer | null) => void;
   } | null>(null);
   // Cap the number of tool-executing rounds to avoid runaway loops. Rounds
   // where the model only streams prose (no tool calls) don't count. When the
@@ -1206,6 +1224,9 @@ export default function App() {
     approvalRef.current?.resolve(false);
     approvalRef.current = null;
     setPendingApproval(null);
+    questionRef.current?.resolve(null);
+    questionRef.current = null;
+    setPendingQuestion(null);
     // The activity feed is per-conversation, not global — clear it with the
     // messages or the previous run's tool rows linger in the new chat.
     setActivities([]);
@@ -1223,6 +1244,9 @@ export default function App() {
     approvalRef.current?.resolve(false);
     approvalRef.current = null;
     setPendingApproval(null);
+    questionRef.current?.resolve(null);
+    questionRef.current = null;
+    setPendingQuestion(null);
     const session = sessions.find((s) => s.id === id);
     if (!session) return;
     setActiveSessionId(id);
@@ -1245,6 +1269,9 @@ export default function App() {
       setActiveSessionId(null);
       setActivities([]);
       setPendingApproval(null);
+      questionRef.current?.resolve(null);
+      questionRef.current = null;
+      setPendingQuestion(null);
       setMessages([]);
       setCtxReported(0);
     }
@@ -1395,6 +1422,26 @@ export default function App() {
       approvalRef.current?.resolve(false); // resolve any stale dialog
       approvalRef.current = { id, resolve };
     });
+
+  /** Resolve the pending ask_user question (`null` = skipped/aborted). */
+  const answerQuestion = useCallback((answer: QnaAnswer | null) => {
+    const pending = questionRef.current;
+    if (!pending) return;
+    questionRef.current = null;
+    setPendingQuestion(null);
+    pending.resolve(answer);
+  }, []);
+
+  /** Show a question from the agent and wait for the user's answer. */
+  const askUser = useCallback(
+    (question: QnaQuestion) =>
+      new Promise<QnaAnswer | null>((resolve) => {
+        questionRef.current?.resolve(null); // resolve any stale question
+        questionRef.current = { id: question.id, resolve };
+        setPendingQuestion(question);
+      }),
+    [],
+  );
 
   const streamRound = async (
     history: Message[],
@@ -2259,6 +2306,7 @@ MCP call rules:
             getTabContent: (p: string) =>
               editorTabsRef.current.find((t) => t.path === p)?.content ?? null,
             openBrowserPreview: async (url: string) => openBrowserPreview(url),
+            askUser,
           };
           try {
             const result = await executeTool(call.name, args, effRoot, editor);
@@ -2543,6 +2591,9 @@ MCP call rules:
         approvalRef.current?.resolve(false);
         approvalRef.current = null;
         setPendingApproval(null);
+        questionRef.current?.resolve(null);
+        questionRef.current = null;
+        setPendingQuestion(null);
       }
     }
   };
@@ -2596,6 +2647,14 @@ const handleAnimationComplete = () => {
         <SeasonalEffects themeId={activeSeasonalTheme?.id} />
         <InfoPanel isOpen={infoPanelOpen} onClose={() => setInfoPanelOpen(false)} />
         <PrivacyPolicy isOpen={privacyPolicyOpen} onClose={() => setPrivacyPolicyOpen(false)} />
+        {pendingQuestion && (
+          <QNA
+            key={pendingQuestion.id}
+            question={pendingQuestion}
+            onSubmit={(answer) => answerQuestion(answer)}
+            onCancel={() => answerQuestion(null)}
+          />
+        )}
         {updateNotification && (
           <UpdateNotification
             result={updateNotification.result}

@@ -6,6 +6,7 @@
 import { invoke } from "./native";
 import { gmailRead, gmailSearch, gmailSend } from "./gmail";
 import { githubCreateIssue, githubIssues, githubRepos } from "./github";
+import type { QnaAnswer, QnaOption, QnaQuestion } from "./utils/QNA";
 import {
   spotifyNowPlaying,
   spotifyPlayback,
@@ -50,7 +51,8 @@ export type ToolName =
   | "spotify_queue"
   | "github_repos"
   | "github_issues"
-  | "github_create_issue";
+  | "github_create_issue"
+  | "ask_user";
 
 export interface ToolCall {
   id?: string;
@@ -138,6 +140,7 @@ const TOOL_NAME_SET = new Set<string>([
   "git_commit",
   "get_open_files",
   "read_active_file",
+  "ask_user",
   "open_browser_preview",
   "web_search",
   "web_fetch",
@@ -173,9 +176,20 @@ export function resolveFsPath(input: string, workspaceRoot?: string | null): str
   return `${root}${sep}${rel}`;
 }
 
+/** A JSON-schema node. Only the fields we actually emit are modelled; the
+ *  providers receive this object verbatim, so nested arrays/objects are fine. */
+interface JsonSchemaNode {
+  type: string;
+  description?: string;
+  properties?: Record<string, JsonSchemaNode>;
+  required?: string[];
+  items?: JsonSchemaNode;
+  enum?: string[];
+}
+
 interface JsonSchema {
   type: "object";
-  properties: Record<string, { type: string; description: string }>;
+  properties: Record<string, JsonSchemaNode>;
   required: string[];
 }
 
@@ -507,6 +521,50 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
   github_create_issue: {
     description: "Create a GitHub issue in a repository. Requires GitHub connected with issues write permission. Asks for approval.",
     parameters: { type: "object", properties: { owner: { type: "string", description: "Repository owner." }, repo: { type: "string", description: "Repository name." }, title: { type: "string", description: "Issue title." }, body: { type: "string", description: "Issue description." } }, required: ["owner", "repo", "title"] },
+  },
+  ask_user: {
+    description:
+      "Ask the user a clarifying question and wait for their answer. Use this instead of guessing when you need a decision, a missing detail, or confirmation before something hard to undo. Offer a few concrete options when possible; the user can also type their own answer.",
+    parameters: {
+      type: "object",
+      properties: {
+        question: {
+          type: "string",
+          description: "The question to ask, in one or two sentences.",
+        },
+        header: {
+          type: "string",
+          description:
+            "Short category label shown as a chip, e.g. Database or Scope.",
+        },
+        options: {
+          type: "array",
+          description:
+            "Concrete answers the user can pick from. Prefer 2–5 short, distinct options.",
+          items: {
+            type: "object",
+            properties: {
+              label: { type: "string", description: "Short option label." },
+              description: {
+                type: "string",
+                description: "Optional one-line explanation of the trade-off.",
+              },
+            },
+            required: ["label"],
+          },
+        },
+        multiple: {
+          type: "boolean",
+          description: "Allow selecting more than one option. Default false.",
+        },
+        allow_other: {
+          type: "boolean",
+          description:
+            "Show a free-text field so the user can type an answer. Defaults to true when no options are given.",
+        },
+      },
+      required: ["question"],
+    },
   },
 };
 
@@ -928,6 +986,9 @@ export interface EditorContext {
   /** Returns the live (possibly unsaved) buffer contents for an open path. */
   getTabContent?: (path: string) => string | null;
   openBrowserPreview?: (url: string) => Promise<string>;
+  /** Show the agent's clarifying question and resolve with the user's answer
+   *  (or `null` if they skipped it). */
+  askUser?: (question: QnaQuestion) => Promise<QnaAnswer | null>;
 }
 
 /**
@@ -952,6 +1013,63 @@ async function executeToolUncached(
       return {
         ok: false,
         output: `Could not open the browser preview: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+  if (name === "ask_user") {
+    const question = typeof args.question === "string" ? args.question.trim() : "";
+    if (!question) return { ok: false, output: "A question is required." };
+    if (!editor?.askUser) {
+      return {
+        ok: false,
+        output:
+          "The question UI is unavailable in this environment. Ask the user in plain text instead.",
+      };
+    }
+    const header =
+      typeof args.header === "string" && args.header.trim()
+        ? args.header.trim()
+        : undefined;
+    const options: QnaOption[] = (Array.isArray(args.options) ? args.options : [])
+      .map((raw) => {
+        if (typeof raw === "string") return raw.trim() ? { label: raw.trim() } : null;
+        if (raw && typeof raw === "object") {
+          const item = raw as Record<string, unknown>;
+          const label = typeof item.label === "string" ? item.label.trim() : "";
+          if (!label) return null;
+          const description =
+            typeof item.description === "string" && item.description.trim()
+              ? item.description.trim()
+              : undefined;
+          return { label, description };
+        }
+        return null;
+      })
+      .filter((option): option is QnaOption => option !== null);
+    try {
+      const answer = await editor.askUser({
+        id: activityId(),
+        header,
+        question,
+        options,
+        multiple: args.multiple === true,
+        allowOther: args.allow_other === true,
+      });
+      if (!answer) {
+        return {
+          ok: true,
+          output:
+            "The user skipped the question without answering. Do not ask it again; proceed with a sensible default or explain what you need.",
+        };
+      }
+      const parts: string[] = [];
+      if (answer.selected.length > 0) parts.push(answer.selected.join(", "));
+      if (answer.other) parts.push(answer.other);
+      return { ok: true, output: `The user answered: ${parts.join(" — ")}` };
+    } catch (error) {
+      return {
+        ok: false,
+        output: `Could not collect an answer: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   }
@@ -2070,6 +2188,7 @@ export function formatToolResult(result: ToolResult): string {
 export const TOOL_LABELS: Record<ToolName, string> = {
   get_open_files: "List open tabs",
   read_active_file: "Read active file",
+  ask_user: "Ask user",
   open_browser_preview: "Open browser preview",
   read_file: "Read file",
   read_file_range: "Read file range",
@@ -2110,6 +2229,7 @@ export const TOOL_LABELS: Record<ToolName, string> = {
 export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   get_open_files: 'get_open_files() — list the files open in editor tabs and which is active.',
   read_active_file: 'read_active_file() — read the contents of the currently active editor file.',
+  ask_user: 'ask_user(question, header?, options?, multiple?, allow_other?) — ask the user a clarifying question and wait for their answer. Use instead of guessing when a decision or missing detail blocks progress. Prefer 2–5 concrete options.',
   open_browser_preview: 'open_browser_preview(url) — open a website or running local development server in the in-app browser tab.',
   read_file: 'read_file(path) — read the full contents of a text file.',
   read_file_range: 'read_file_range(path, start_line, end_line) — read a line range (end_line=0 means to EOF).',
@@ -2159,6 +2279,7 @@ Web:
 Files:
 - \`list_dir(path)\`, \`read_file(path)\`, \`read_file_range(path, start_line, end_line)\`, \`write_file(path, content)\`, \`append_file(path, content)\`, \`replace_in_file(path, search, replace, all?)\`, \`edit_file_lines(path, start_line, end_line, content)\`, \`delete_file(path)\`, \`delete_dir(path)\`, \`create_dir(path)\`, \`rename(path, new_path)\`, \`copy_file(path, new_path)\`, \`file_info(path)\`, \`search_files(path, pattern)\`
 - \`read_active_file()\`, \`get_open_files()\`
+- \`ask_user(question, header?, options?, multiple?, allow_other?)\` — ask the user a clarifying question and wait for their answer. Use it when a decision or missing detail blocks progress instead of guessing. Prefer 2–5 concrete options.
 Web:
 - \`http_request(url, method?, headers?, body?)\` — call any REST/JSON API directly.
 Gmail (requires Gmail connected in the PlugIns panel):
