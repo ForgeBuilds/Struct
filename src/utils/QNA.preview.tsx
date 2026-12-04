@@ -1,3 +1,5 @@
+//test version of the QNA modal the agent can use
+//edit this freely it has no effects on the production build
 import { useState } from "react";
 import QNA, { type QnaAnswer, type QnaQuestion } from "./QNA";
 

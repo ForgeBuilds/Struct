@@ -3,7 +3,7 @@
 // to i18n.ts to change it as i did this to maintain the multiple language compatibility and i apologize if its obscure 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { IoArrowBack, IoClose, IoExtensionPuzzle} from "react-icons/io5";
+import { IoAddOutline, IoArrowBack, IoClose, IoExtensionPuzzle} from "react-icons/io5";
 import { useErrorHandler } from "../src/errorContext";
 import { useTranslation } from "../src/i18n";
 import {TbWorldWww} from "react-icons/tb";
@@ -82,7 +82,6 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   const [freecadBusy, setFreecadBusy] = useState(false);
   const [freecadServerOn, setFreecadServerOn] = useState(false);
 
-
   const refreshFreecad = async () => {
     if (!window.neoDesktop) return;
     try {
@@ -157,6 +156,10 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
     setGmailEmail(null);
     setGmailError("");
   };
+
+    // const customPLugin = async () => {
+    //   alert("Coming Soon")
+    // }
 
   /** Run the PKCE connect flow — opens the browser, waits for the callback. */
   const submitSpotify = async () => {
@@ -335,6 +338,12 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
             on
           </span>
         )}
+      </button>
+      <button onClick  = {()=> alert("Coming Soon")} className = " flex items-center gap-3 rounded-md bg-(--fill-0) px-3 py-2.5 my-3 text-left transition hover:bg-(--fill-2) w-50">
+        <IoAddOutline size = {18}/>
+        <span className = "block turncare text-[12.5px] font-medium text-[var(--text-primary)]">
+          Create your own plugin
+        </span>
       </button>
     </div>
   ) : view === "freecad" ? (
