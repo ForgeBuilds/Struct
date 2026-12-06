@@ -128,7 +128,7 @@ import { getActiveLanguage, setActiveLanguage } from "./i18n";
 import { IoAlertSharp, /*IoBarChartOutline, IoBugOutline*/ IoCheckmark, IoCopyOutline, IoFolderOutline, /*IoSparkles*/ /*IoTerminal,*/ IoThumbsDownSharp, IoThumbsUpSharp, /*IoInformation*/ } from "react-icons/io5";
 import { shortPath } from "./utils";
 import { providerFetch as platformFetch } from "./providerConnection";
-import { IoStop } from "react-icons/io5";
+// import { IoStop } from "react-icons/io5";
 const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
 import { invoke, listen, isNativeRuntime, saveDialog, openDialog } from "./native";
 
