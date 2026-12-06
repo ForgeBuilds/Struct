@@ -42,6 +42,7 @@ export type ToolName =
   | "git_status"
   | "git_diff"
   | "git_commit"
+  | "spawn_agents"
   | "get_open_files"
   | "read_active_file"
   | "open_browser_preview"
@@ -77,6 +78,14 @@ export interface ToolResult {
   data?: unknown; // Structured data for professional UI rendering (e.g., FsEntry[])
   /** Images (data URLs) to replay to vision-capable models with this result. */
   images?: string[];
+}
+
+/**
+ * Hook injected by the UI so `spawn_agents` can launch sub-agents without
+ * agentic.ts importing the swarm runner (which itself imports this module).
+ */
+export interface SwarmContext {
+  run: (args: Record<string, unknown>) => Promise<ToolResult>;
 }
 
 export interface AgenticActivity {
@@ -122,6 +131,7 @@ const DESTRUCTIVE: ToolName[] = [
   "computer_type",
   "computer_key",
   "computer_open_app",
+  "spawn_agents",
   "http_request",
   "git_commit",
   "gmail_send",
@@ -158,6 +168,7 @@ const TOOL_NAME_SET = new Set<string>([
   "computer_type",
   "computer_key",
   "computer_open_app",
+  "spawn_agents",
   "git_status",
   "git_diff",
   "git_commit",
@@ -509,6 +520,52 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         args: { type: "array", items: { type: "string" }, description: "Optional command-line arguments." },
       },
       required: ["app"],
+    },
+  },
+  spawn_agents: {
+    description:
+      "Run several independent sub-agents in parallel. Each gets its own context window and tool loop, works on one task, and reports back; the orchestrator then merges the reports. Use it for decomposable work (research N topics, review N files, explore N folders) or to get independent second opinions. Sub-agents share this workspace. Approving this call lets them run without a separate per-action prompt.",
+    parameters: {
+      type: "object",
+      properties: {
+        agents: {
+          type: "array",
+          description:
+            "Sub-agents to run (1-8). Give each a distinct, self-contained task.",
+          items: {
+            type: "object",
+            properties: {
+              role: {
+                type: "string",
+                description: "Short role label, e.g. researcher, reviewer, frontend.",
+              },
+              task: {
+                type: "string",
+                description:
+                  "Exactly what this sub-agent must accomplish and what to report back.",
+              },
+              tools: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Optional allowlist of tool names. Omit to let the sub-agent use every built-in tool.",
+              },
+            },
+            required: ["task"],
+          },
+        },
+        desktop: {
+          type: "string",
+          enum: ["shared", "none", "virtual"],
+          description:
+            'Desktop access for the sub-agents. "shared" (default) lets them use the real pointer/keyboard; "none" blocks computer_* tools; "virtual" requests an isolated screen per agent (requires xvfb and is not available on every machine).',
+        },
+        max_rounds: {
+          type: "integer",
+          description: "Maximum tool rounds per sub-agent (default 14).",
+        },
+      },
+      required: ["agents"],
     },
   },
   web_search: {
@@ -1111,7 +1168,8 @@ async function executeToolUncached(
   name: string,
   args: Record<string, unknown>,
   workspaceRoot?: string | null,
-  editor?: EditorContext
+  editor?: EditorContext,
+  swarm?: SwarmContext
 ): Promise<ToolResult> {
   if (name === "open_browser_preview") {
     const url = typeof args.url === "string" ? args.url.trim() : "";
@@ -2046,6 +2104,16 @@ async function executeToolUncached(
           return { ok: false, output: `Launch failed: ${e instanceof Error ? e.message : String(e)}` };
         }
       }
+      case "spawn_agents": {
+        if (!swarm?.run) {
+          return {
+            ok: false,
+            output:
+              "Sub-agents are not available in this context. They can only be spawned from an interactive chat session.",
+          };
+        }
+        return await swarm.run(args);
+      }
       default:
         return {
           ok: false,
@@ -2131,7 +2199,8 @@ export async function executeTool(
   name: string,
   args: Record<string, unknown>,
   workspaceRoot?: string | null,
-  editor?: EditorContext
+  editor?: EditorContext,
+  swarm?: SwarmContext
 ): Promise<ToolResult> {
   const useCache = CACHEABLE_TOOLS.has(name);
   const mutates = isDestructive(name) || name.startsWith("mcp_");
@@ -2147,7 +2216,7 @@ export async function executeTool(
   if (mutates) clearToolCache();
 
   const run = (async () => {
-    const result = await executeToolUncached(name, args, workspaceRoot, editor);
+    const result = await executeToolUncached(name, args, workspaceRoot, editor, swarm);
     if (useCache && result.ok) rememberToolResult(key, result);
     if (mutates) clearToolCache();
     return result;
@@ -2269,12 +2338,16 @@ function tryParseJsonBlob(blob: string, calls: ToolCall[]): boolean {
   return tryParseJsonCall(t, calls);
 }
 
-/** True when a JSON blob has both a name-ish key and an args-ish key. */
+/** True when a JSON blob looks like a tool call (with args, or a known name-only call). */
 function looksLikeToolCallJson(blob: string): boolean {
-  return (
-    /"\s*(?:tool|name|function)"\s*:/.test(blob) &&
-    /"\s*(?:arguments|parameters|args|input)"\s*:/.test(blob)
-  );
+  const hasName = /"\s*(?:tool|name|function)"\s*:/.test(blob);
+  if (!hasName) return false;
+  if (/"\s*(?:arguments|parameters|args|input)"\s*:/.test(blob)) return true;
+  // Name-only calls such as {"name":"computer_info"} have no argument object.
+  // Only accept them for real built-in/MCP tool names so ordinary JSON that
+  // happens to contain a "name" field is not swallowed from the transcript.
+  const named = /"\s*(?:tool|name)"\s*:\s*"([^"]+)"/.exec(blob);
+  return !!named && (isToolName(named[1]) || named[1].startsWith("mcp"));
 }
 
 
@@ -2454,13 +2527,26 @@ export function parseToolCalls(text: string): ToolCall[] {
 
   const fenceRe = /```(?:json|tool_call|tool)?\s*([\s\S]*?)```/gi;
   while ((m = fenceRe.exec(text)) !== null) {
-    tryParseJsonBlob(m[1].trim(), calls);
+    // Some models put the label on the first line of the fence instead of in
+    // the info string: ```\ntool_call\n{...}\n```
+    const inner = m[1]
+      .trim()
+      .replace(/^(?:tool_call|tool_calls|tool|function_call)\s*(?:\r?\n|$)/i, "");
+    tryParseJsonBlob(inner.trim(), calls);
   }
 
   // Bare JSON objects printed as plain text (no tags/fences at all).
   calls.push(...extractBareJsonCalls(text));
 
-  return calls;
+  // The fence/XML parsers and the bare-JSON scanner can see the same call.
+  // Collapse duplicates so a call is never executed twice in one round.
+  const seen = new Set<string>();
+  return calls.filter((call) => {
+    const key = `${call.name}:${JSON.stringify(call.arguments)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 
@@ -2536,6 +2622,7 @@ export const TOOL_LABELS: Record<ToolName, string> = {
   computer_type: "Type text",
   computer_key: "Press key",
   computer_open_app: "Open app",
+  spawn_agents: "Run agent swarm",
   git_status: "Git status",
   git_diff: "Git diff",
   git_commit: "Git commit",
@@ -2585,6 +2672,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   computer_type: 'computer_type(text) — type ASCII text into the focused window with the real keyboard; asks approval.',
   computer_key: 'computer_key(key) — press a key or shortcut such as "enter", "ctrl+s" or "alt+F4"; asks approval.',
   computer_open_app: 'computer_open_app(app, args?) — launch a GUI application, URI or file in the user session without blocking; asks approval.',
+  spawn_agents: 'spawn_agents(agents: [{role?, task, tools?}], desktop?, max_rounds?) — run independent sub-agents in parallel; each has its own context and tool loop, works on one task, and reports back. Use for decomposable work (research N topics, review N files). Sub-agents share the workspace; desktop="shared" gives them the real mouse/screen, "none" blocks it.',
   git_status: 'git_status() — show the workspace git branch and changed files.',
   git_diff: 'git_diff(staged=false) — show the current (or staged) diff.',
   git_commit: 'git_commit(message) — stage all workspace changes and commit with the message.',
@@ -2648,6 +2736,8 @@ Desktop control (Linux; real mouse + keyboard + screenshots):
 - \`computer_type(text)\`, \`computer_key(key)\` — type text or press shortcuts in the focused window.
 - \`computer_open_app(app, args?)\` — launch a GUI app, URI or file in the user session.
 Computer-use loop: \`computer_info\` → \`computer_screenshot\` → move/click/type → \`computer_screenshot\` to verify. Coordinates are global screen pixels; when a screenshot is of a non-primary display, add that display's origin from \`computer_info\`. Prefer an app's CLI/API when it has one; use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval.
+Agent swarms:
+- \`spawn_agents(agents, desktop?, max_rounds?)\` — run 1–8 independent sub-agents in parallel over the same workspace. Each agent has its own context and tool loop and returns a report; you merge the reports into the final answer. Give each a distinct, self-contained task. Pass \`desktop="shared"\` if they need the real mouse/screen, or \`desktop="none"\` for pure file/research work. Use a swarm for genuinely decomposable tasks; for a single small task, just do it yourself. Approving the call lets the sub-agents work without further per-action prompts.
 
 For website previews, start the dev server with \`run_command(..., background=true)\` so the tool does not wait for the server to stop. Use the localhost URL printed by the server, then call \`open_browser_preview(url)\`.
 

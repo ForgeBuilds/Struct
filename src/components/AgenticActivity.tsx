@@ -61,6 +61,10 @@ function toolArgument(item: AgenticActivityType): string {
     const y = item.args.y;
     if (typeof x === "number" && typeof y === "number") return `(${x}, ${y})`;
   }
+  if (item.tool === "spawn_agents" && Array.isArray(item.args.agents)) {
+    const count = item.args.agents.length;
+    return `${count} agent${count === 1 ? "" : "s"}`;
+  }
   const preferred = ["command", "path", "new_path", "query", "pattern", "url", "app", "key", "text"];
   for (const key of preferred) {
     const value = item.args[key];
@@ -176,6 +180,65 @@ function StructuredOutput({ item }: { item: AgenticActivityType }) {
 
   if (item.tool === "web_search" && Array.isArray(item.data) && item.data.length > 0) {
     return <WebSearchResults results={item.data as WebSearchResult[]} />;
+  }
+
+  if (item.tool === "spawn_agents" && item.data && typeof item.data === "object") {
+    const agents = (
+      item.data as {
+        agents?: Array<{
+          role?: string;
+          task?: string;
+          ok?: boolean;
+          output?: string;
+          error?: string;
+          rounds?: number;
+          tools?: Array<{ name: string; ok: boolean }>;
+        }>;
+      }
+    ).agents;
+    if (agents && agents.length > 0) {
+      return (
+        <div className="mx-3 mb-2 space-y-1.5">
+          {agents.map((agent, i) => (
+            <details
+              key={i}
+              open={i === 0}
+              className="overflow-hidden rounded border border-(--border) bg-(--fill-1)"
+            >
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1 text-[11px]">
+                <span className={agent.ok ? "text-emerald-500" : "text-[var(--danger)]"}>
+                  ●
+                </span>
+                <span className="shrink-0 font-medium text-[var(--text-primary)]">
+                  {agent.role ?? `agent ${i + 1}`}
+                </span>
+                <span className="truncate text-[var(--text-faint)]">{agent.task}</span>
+                <span className="ml-auto shrink-0 font-mono text-[9.5px] text-[var(--text-faint)]">
+                  {agent.rounds ?? 0}r · {agent.tools?.length ?? 0}t
+                </span>
+              </summary>
+              <div className="border-t border-(--border) px-2 py-1.5">
+                {agent.tools && agent.tools.length > 0 && (
+                  <ul className="mb-1.5 space-y-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
+                    {agent.tools.map((tool, j) => (
+                      <li key={j} className="truncate">
+                        <span className={tool.ok ? "text-emerald-500" : "text-[var(--danger)]"}>
+                          {tool.ok ? "✓" : "✗"}
+                        </span>{" "}
+                        {tool.name}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-[var(--text-secondary)]">
+                  {agent.ok ? agent.output : agent.error ?? "(no output)"}
+                </pre>
+              </div>
+            </details>
+          ))}
+        </div>
+      );
+    }
   }
 
   if (item.tool === "computer_screenshot" && item.data && typeof item.data === "object") {

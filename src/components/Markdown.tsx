@@ -7,6 +7,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import type { Components } from "react-markdown";
+import { IoCopy } from "react-icons/io5";
 
 /**
  * Plain text out of highlighted code children. With rehype-highlight,
@@ -46,8 +47,8 @@ const components: Components = {
     }
 
     return (
-      <div className="group relative my-3 overflow-hidden rounded-lg border border-(--border) bg-(--fill-1)">
-        <div className="flex items-center justify-between border-b border-(--border) px-3 py-1">
+      <div className="group relative my-3 overflow-hidden rounded-lg bg-(--fill-2)">
+        <div className="flex items-center justify-between px-3 py-1">
           <span className="font-mono text-[10px] text-[var(--text-muted)]">
             {match ? match[1] : "code"}
           </span>
@@ -57,7 +58,7 @@ const components: Components = {
             }}
             className="text-[10px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           >
-            Copy
+            <IoCopy/>
           </button>
         </div>
         <pre className="scrollbar-thin overflow-x-auto p-3">
@@ -98,10 +99,10 @@ const components: Components = {
     <p className="my-1.5 leading-6 text-[var(--text-secondary)] first:mt-0 last:mb-0">{children}</p>
   ),
   ul: ({ children }) => (
-    <ul className="my-1.5 list-disc space-y-0.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-faint)]">{children}</ul>
+    <ul className="my-1.5 list-disc space-y-0.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-primary)]">{children}</ul>
   ),
   ol: ({ children }) => (
-    <ol className="my-1.5 list-decimal space-y-0.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-faint)]">{children}</ol>
+    <ol className="my-1.5 list-decimal space-y-0.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-primary)]">{children}</ol>
   ),
   li: ({ children }) => <li className="leading-6">{children}</li>,
   hr: () => <hr className="my-4 border-(--border)" />,

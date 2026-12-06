@@ -93,6 +93,7 @@ import {
   type ToolCall,
 } from "./agentic";
 import { getProjectContext } from "./projectIndex";
+import { runSwarm } from "./swarm";
 import type { AgenticActivity as AgenticActivityType } from "./agentic";
 import type { FsEntry } from "./agentic";
 import {
@@ -2378,8 +2379,23 @@ MCP call rules:
             openBrowserPreview: async (url: string) => openBrowserPreview(url),
             askUser,
           };
+          // `spawn_agents` runs independent child agents. The spawn call itself
+          // went through the normal approval flow (or auto-approve), so the
+          // children inherit that grant for the duration of the swarm.
+          const swarm = {
+            run: (swarmArgs: Record<string, unknown>) =>
+              runSwarm(swarmArgs, {
+                settings: { ...settings, apiKey: apiKeyForRun },
+                workspaceRoot: effRoot,
+                editor: { ...editor, askUser: undefined },
+                autoApprove: true,
+                readOnly: toolAllowance === "read-only",
+                signal: abortCtrl.signal,
+                maxOutputTokens: effortTokensRef.current,
+              }),
+          };
           try {
-            const result = await executeTool(call.name, args, effRoot, editor);
+            const result = await executeTool(call.name, args, effRoot, editor, swarm);
             return {
               ok: result.ok,
               output: truncateToolOutput(result.output),

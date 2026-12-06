@@ -167,3 +167,5 @@ src-tauri/resources/*
 
 # Generated app icons for electron-builder (regenerate from src/assets/images/icon.png).
 build/iconset/
+
+screenshot.png
