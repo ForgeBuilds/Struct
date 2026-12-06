@@ -19,9 +19,19 @@
  */
 
 import type { AISettings, Message } from "./types";
-import { buildAuthHeaders, getProviderSpec } from "./providers";
+import {
+  buildAuthHeaders,
+  getProviderSpec,
+  historyWithoutImages,
+  looksLikeImageError,
+  markNoNativeTools,
+  markNoVision,
+  nativeToolsUnsupported,
+  visionUnsupported,
+} from "./providers";
 import { providerFetch } from "./providerConnection";
 import {
+  AGENTIC_PROMPT,
   executeTool,
   ingestNativeChunk,
   isDestructive,
@@ -31,6 +41,7 @@ import {
   type EditorContext,
   type NativeToolAcc,
   type ToolCall,
+  type ToolDesktop,
   type ToolResult,
 } from "./agentic";
 
@@ -78,6 +89,8 @@ export interface SwarmToolTrace {
   arguments: Record<string, unknown>;
   ok: boolean;
   output: string;
+  /** Data URL of the newest screenshot, shown in the activity feed. */
+  image?: string;
 }
 
 export interface SwarmAgentResult {
@@ -89,6 +102,16 @@ export interface SwarmAgentResult {
   rounds: number;
   tools: SwarmToolTrace[];
   error?: string;
+  /** Isolated display name (e.g. ":90") when desktop="virtual" was used. */
+  desktop?: string;
+}
+
+/** One child's isolated desktop. Implemented by the UI via the native bridge. */
+export interface SwarmDesktopSession extends ToolDesktop {
+  /** Display name, e.g. ":90". */
+  id: string;
+  /** Tear down the display and any apps launched on it. */
+  dispose: () => Promise<void> | void;
 }
 
 export interface SwarmRunOptions {
@@ -102,11 +125,16 @@ export interface SwarmRunOptions {
   signal: AbortSignal;
   maxOutputTokens?: number;
   concurrency?: number;
+  /** Maximum tool rounds per child (default 14). */
+  maxRounds?: number;
+  /** Create an isolated display for a child when desktop="virtual". */
+  createDesktop?: (index: number, role: string) => Promise<SwarmDesktopSession>;
   onEvent?: (event: SwarmEvent) => void;
 }
 
 export type SwarmEvent =
   | { type: "agent_start"; index: number; role: string; task: string }
+  | { type: "agent_desktop"; index: number; role: string; desktop: string }
   | {
       type: "agent_tool";
       index: number;
@@ -171,17 +199,33 @@ function nonStreamingUrl(id: string, url: string): string {
   }
 }
 //agent reads the basic system prompt to understand the rules
-function childSystemPrompt(options: SwarmRunOptions, spec: SwarmAgentSpec): string {
+function childSystemPrompt(
+  options: SwarmRunOptions,
+  spec: SwarmAgentSpec,
+  desktop: SwarmDesktopMode,
+): string {
+  const desktopNote =
+    desktop === "none"
+      ? "\n\nDesktop access: none. Do not try to use computer_* tools; solve the task with files, commands and web tools."
+      : desktop === "virtual"
+        ? "\n\nYou have your own isolated virtual desktop with its own pointer and screen. computer_* tools act only there, never on the user's real screen. It may have no window manager: open an app, then use computer_screenshot to see it."
+        : "\n\nYou share the user's real desktop with the other agents. Rounds that touch the desktop are serialized automatically; screenshot, act, then screenshot again to verify.";
   return `${options.settings.systemPrompt}
 
+${AGENTIC_PROMPT}
+
 You are "${spec.role}", an independent sub-agent working as part of a parallel swarm.
-Your job: ${spec.task}
+Your job: ${spec.task}${
+    options.readOnly
+      ? "\n\nRead-only mode is active: do not modify files. Inspect and report what you would change."
+      : ""
+  }${desktopNote}
 
 Rules:
-- Work only on your assigned task. Do not ask the user questions unless you really need to and if its important; make reasonable decisions.
+- Work only on your assigned task. Do not ask the user questions unless it is truly blocking; make reasonable decisions.
 - Use the available tools to inspect and change the workspace when your task requires it.
 - Be concise. When finished, reply with a plain-text report: what you found or changed, key file paths, and anything the orchestrator must know.
-- Never try to spawn other agents unless with explicit permission from the user of if it is absolutely important to do so.
+- You cannot spawn other agents; spawn_agents is disabled for sub-agents.
 - If native tool calls are unavailable, emit them exactly as:
   <tool_call>{"name": "read_file", "arguments": {"path": "src/App.tsx"}}</tool_call>`;
 }
@@ -215,7 +259,7 @@ async function runChildAgent(
   const trace: SwarmToolTrace[] = [];
   const settings: AISettings = {
     ...options.settings,
-    systemPrompt: childSystemPrompt(options, spec),
+    systemPrompt: childSystemPrompt(options, spec, desktop),
   };
   const history: Message[] = [{ role: "user", content: spec.task }];
   const spec$ = getProviderSpec(settings);
@@ -226,38 +270,81 @@ async function runChildAgent(
   };
   const allowList = spec.tools?.length ? new Set(spec.tools) : null;
 
+  // A virtual desktop is created lazily, only when the child actually asks to
+  // touch a screen. Pure research agents never pay for an Xvfb server.
+  const desktopHolder: { session: SwarmDesktopSession | null } = { session: null };
+  const getDesktop = async (): Promise<SwarmDesktopSession> => {
+    if (desktopHolder.session) return desktopHolder.session;
+    if (!options.createDesktop) {
+      throw new Error(
+        "Virtual desktops are not available in this environment. Use desktop=\"shared\" or desktop=\"none\".",
+      );
+    }
+    const session = await options.createDesktop(index, role);
+    desktopHolder.session = session;
+    options.onEvent?.({ type: "agent_desktop", index, role, desktop: session.id });
+    return session;
+  };
+  const withDesktop = (result: SwarmAgentResult): SwarmAgentResult =>
+    desktopHolder.session ? { ...result, desktop: desktopHolder.session.id } : result;
+
   let rounds = 0;
+  const roundLimit = Math.max(1, Math.min(40, Math.round(options.maxRounds ?? MAX_CHILD_ROUNDS)));
+  // Self-healing flags: some models reject images or native tool calls outright.
+  // Both are remembered per model so later children skip the failing shape.
+  let noVision = visionUnsupported(settings);
+  let enableTools = !nativeToolsUnsupported(settings);
+  const buildBody = () => {
+    const messages = noVision ? historyWithoutImages(history) : history;
+    const body: Record<string, unknown> = {
+      ...(spec$.buildBody(settings, messages, {
+        enableTools,
+        maxOutputTokens: options.maxOutputTokens ?? 4096,
+      }) as Record<string, unknown>),
+      stream: false,
+    };
+    delete body.stream_options;
+    return body;
+  };
+  const send = async (): Promise<Response> => {
+    try {
+      return await providerFetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(buildBody()),
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (options.signal.aborted) {
+        throw new Error("aborted", { cause: error });
+      }
+      throw new Error(
+        `Could not reach ${endpoint}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  };
   options.onEvent?.({ type: "agent_start", index, role, task: spec.task });
 
   try {
-    for (; rounds < MAX_CHILD_ROUNDS; rounds++) {
+    for (; rounds < roundLimit; rounds++) {
       if (options.signal.aborted) throw new Error("aborted");
 
-      const body: Record<string, unknown> = {
-        ...(spec$.buildBody(settings, history, {
-          enableTools: true,
-          maxOutputTokens: options.maxOutputTokens ?? 4096,
-        }) as Record<string, unknown>),
-        stream: false,
-      };
-      delete body.stream_options;
+      let response = await send();
 
-      let response: Response;
-      try {
-        response = await providerFetch(endpoint, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body),
-          signal: options.signal,
-        });
-      } catch (error) {
-        if (options.signal.aborted) {
-          throw new Error("aborted", { cause: error });
+      // Retry at most twice: once without images, once without native tools.
+      for (let heal = 0; heal < 2 && !response.ok; heal++) {
+        const detail = await response.clone().text().catch(() => "");
+        if (!noVision && history.some((m) => m.images?.length) && looksLikeImageError(response.status, detail)) {
+          noVision = true;
+          markNoVision(settings);
+        } else if (enableTools && response.status === 400 && /does not support tools/i.test(detail)) {
+          enableTools = false;
+          markNoNativeTools(settings);
+        } else {
+          break;
         }
-        throw new Error(
-          `Could not reach ${endpoint}: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error },
-        );
+        response = await send();
       }
 
       if (!response.ok) {
@@ -278,7 +365,7 @@ async function runChildAgent(
 
       if (calls.length === 0) {
         options.onEvent?.({ type: "agent_done", index, role, ok: true, rounds: rounds + 1 });
-        return {
+        return withDesktop({
           index,
           role,
           task: spec.task,
@@ -286,7 +373,7 @@ async function runChildAgent(
           output: text.trim(),
           rounds: rounds + 1,
           tools: trace,
-        };
+        });
       }
 
       const withIds = calls.map((call, i) => ({
@@ -306,7 +393,13 @@ async function runChildAgent(
 
       const runRound = async () => {
         for (const call of withIds) {
-          const result = await runChildTool(call, desktop, options, allowList);
+          const result = await runChildTool(
+            call,
+            desktop,
+            options,
+            allowList,
+            desktop === "virtual" ? getDesktop : null,
+          );
           options.onEvent?.({
             type: "agent_tool",
             index,
@@ -315,17 +408,37 @@ async function runChildAgent(
             ok: result.ok,
           });
           if (trace.length < TRACE_TOOL_LIMIT) {
+            const thumb =
+              result.data && typeof result.data === "object"
+                ? (
+                    result.data as {
+                      screenshot?: { thumbUrl?: string };
+                    }
+                  ).screenshot?.thumbUrl
+                : undefined;
+            // Keep only the newest frame so the activity payload stays small.
+            if (result.images?.length) {
+              for (const t of trace) delete t.image;
+            }
             trace.push({
               name: call.name,
               arguments: call.arguments,
               ok: result.ok,
               output: result.output.slice(0, TRACE_OUTPUT_LIMIT),
+              ...(thumb ? { image: thumb } : {}),
             });
           }
           const output =
             result.output.length > TOOL_OUTPUT_LIMIT
               ? `${result.output.slice(0, TOOL_OUTPUT_LIMIT)}\n…[truncated]`
               : result.output;
+          // Only the newest screenshot needs to be replayed; keeping every
+          // frame would explode the child's context and token usage.
+          if (result.images?.length) {
+            for (const message of history) {
+              if (message.images?.length) delete message.images;
+            }
+          }
           history.push({
             role: "tool",
             content: output,
@@ -346,7 +459,7 @@ async function runChildAgent(
     }
 
     options.onEvent?.({ type: "agent_done", index, role, ok: false, rounds });
-    return {
+    return withDesktop({
       index,
       role,
       task: spec.task,
@@ -354,12 +467,12 @@ async function runChildAgent(
       output: "",
       rounds,
       tools: trace,
-      error: `Stopped after ${MAX_CHILD_ROUNDS} tool rounds without a final answer.`,
-    };
+      error: `Stopped after ${roundLimit} tool rounds without a final answer.`,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     options.onEvent?.({ type: "agent_error", index, role, error: message });
-    return {
+    return withDesktop({
       index,
       role,
       task: spec.task,
@@ -368,7 +481,16 @@ async function runChildAgent(
       rounds,
       tools: trace,
       error: message,
-    };
+    });
+  } finally {
+    const session = desktopHolder.session;
+    if (session) {
+      try {
+        await session.dispose();
+      } catch {
+        /* best effort: the display must not outlive its agent */
+      }
+    }
   }
 }
 
@@ -377,9 +499,17 @@ async function runChildTool(
   desktop: SwarmDesktopMode,
   options: SwarmRunOptions,
   allowList: Set<string> | null,
+  getDesktop: (() => Promise<SwarmDesktopSession>) | null,
 ): Promise<ToolResult> {
   if (call.name === "spawn_agents") {
     return { ok: false, output: "Sub-agents cannot spawn other sub-agents." };
+  }
+  if (call.name.startsWith("mcp_")) {
+    return {
+      ok: false,
+      output:
+        "MCP tools are not available inside sub-agents yet. Use the built-in tools, or report what you need from the MCP server.",
+    };
   }
   if (allowList && !allowList.has(call.name)) {
     return {
@@ -409,6 +539,26 @@ async function runChildTool(
       output:
         "This operation needs user approval and sub-agents cannot request it. Report the proposed action instead.",
     };
+  }
+  if (desktop === "virtual" && call.name.startsWith("computer_") && getDesktop) {
+    try {
+      const session = await getDesktop();
+      return await executeTool(
+        call.name,
+        call.arguments,
+        options.workspaceRoot,
+        options.editor,
+        undefined,
+        session,
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        output: `Virtual desktop unavailable: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      };
+    }
   }
   try {
     return await executeTool(call.name, call.arguments, options.workspaceRoot, options.editor);
@@ -459,12 +609,11 @@ export async function runSwarm(
     };
   }
 
-  if (desktop === "virtual") {
+  if (desktop === "virtual" && !options.createDesktop) {
     return {
       ok: false,
       output:
-        "Virtual desktops are not available on this machine yet. They require the `xvfb` package " +
-        "(sudo apt install xvfb) so each sub-agent can have its own isolated screen and pointer. " +
+        "Virtual desktops need a display backend that this environment does not provide. " +
         'Re-run with desktop="shared" to use the real pointer, or desktop="none" for no desktop access.',
       data: { agents: [] },
     };
@@ -474,8 +623,13 @@ export async function runSwarm(
     1,
     Math.min(MAX_AGENTS, Math.round(options.concurrency ?? DEFAULT_CONCURRENCY)),
   );
+  const requestedRounds = Math.round(Number(args.max_rounds));
+  const childOptions =
+    Number.isFinite(requestedRounds) && requestedRounds > 0
+      ? { ...options, maxRounds: Math.min(40, Math.max(1, requestedRounds)) }
+      : options;
   const agents = await mapPool(specs, concurrency, (spec, index) =>
-    runChildAgent(spec, index, options, desktop),
+    runChildAgent(spec, index, childOptions, desktop),
   );
 
   const ok = agents.every((agent) => agent.ok);

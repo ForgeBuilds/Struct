@@ -68,6 +68,10 @@ import {
   getProviderSpec,
   buildAuthHeaders,
   markNoNativeTools,
+  markNoVision,
+  visionUnsupported,
+  historyWithoutImages,
+  looksLikeImageError,
   outputTokensForEffort,
   PROVIDER_OPTIONS,
   providerById,
@@ -1534,8 +1538,11 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
         break;
       }
     }
-    const historyForModel =
-      keepImageIndex === -1
+    // A model that already rejected an image this session gets no screenshots;
+    // the saved file path in the tool output is still useful to it.
+    const historyForModel = visionUnsupported(effectiveSettings)
+      ? historyWithoutImages(history)
+      : keepImageIndex === -1
         ? history
         : history.map((m, i) =>
             m.images?.length && i !== keepImageIndex
@@ -1581,20 +1588,14 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
 
     // Text-only models often answer a screenshot with a 400. Retry once with
     // the images stripped instead of failing the whole turn; the tool output
-    // still names the saved file so the model can keep working.
-    if (
-      !res.ok &&
-      (res.status === 400 || res.status === 415 || res.status === 422) &&
-      keepImageIndex !== -1
-    ) {
+    // still names the saved file so the model can keep working. Remember the
+    // model so later rounds skip screenshots entirely.
+    if (!res.ok && keepImageIndex !== -1) {
       const imageError = await res.clone().text().catch(() => "");
-      if (/image|vision|multimodal|media|unsupported.*(content|type)/i.test(imageError)) {
+      if (looksLikeImageError(res.status, imageError)) {
+        markNoVision(effectiveSettings);
         try {
-          body = buildBody(
-            history.map((m) =>
-              m.images?.length ? { ...m, images: undefined } : m
-            )
-          );
+          body = buildBody(historyWithoutImages(historyForModel));
           res = await platformFetch(endpoint, {
             method: "POST",
             headers,
@@ -2289,6 +2290,9 @@ MCP call rules:
         const isAllowedByToolAllowance = (name: string): boolean => {
           if (toolAllowance === "all") return true;
           if (toolAllowance === "none") return false;
+          // Sub-agents inherit Read Only, so delegating work to them is itself
+          // non-mutating. They cannot write files or run commands either.
+          if (name === "spawn_agents") return true;
           if (name.startsWith("mcp_")) return mcpTools.get(name)?.readOnly === true;
           return !isDestructive(name);
         };
@@ -2392,6 +2396,36 @@ MCP call rules:
                 readOnly: toolAllowance === "read-only",
                 signal: abortCtrl.signal,
                 maxOutputTokens: effortTokensRef.current,
+                // `desktop:"virtual"` gives each child its own Xvfb screen and
+                // pointer, so their mouse actions never collide with the user
+                // or with each other.
+                createDesktop: async () => {
+                  const info = await invoke<{
+                    id: string;
+                    display?: string;
+                    width: number;
+                    height: number;
+                  }>("virtual_start", { width: 1280, height: 800 });
+                  const id = info.id || info.display || "";
+                  return {
+                    id,
+                    invoke: <T,>(
+                      command: string,
+                      payload: Record<string, unknown> = {},
+                    ) =>
+                      invoke<T>(command.replace(/^computer_/, "virtual_"), {
+                        ...payload,
+                        id,
+                      }),
+                    dispose: async () => {
+                      try {
+                        await invoke("virtual_stop", { id });
+                      } catch {
+                        /* already gone */
+                      }
+                    },
+                  };
+                },
               }),
           };
           try {
@@ -2533,7 +2567,11 @@ MCP call rules:
             }
           }
 
-          let approved = settings.autoApproveTools === true;
+          // A Read Only swarm can only do read-only work, so there is nothing
+          // for the user to approve before spawning it.
+          let approved =
+            settings.autoApproveTools === true ||
+            (toolAllowance === "read-only" && call.name === "spawn_agents");
           if (!approved) {
             setPendingApproval({ id, tool: call.name, args: call.arguments, status: "pending", messageIndex: responseMessageIndex });
             approved = await requestApproval(id);

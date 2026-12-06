@@ -83,7 +83,7 @@ export default function UpdateNotification({
 
   return (
     <div className="fixed bottom-0 left-0 right-0 z-50 mx-auto max-w-3xl px-4 py-3 sm:px-6 sm:py-4">
-      <div className="panel-in flex items-start gap-3 rounded-lg border border-(--border-strong) bg-(--bg-panel) p-3">
+      <div className="panel-in flex items-start gap-3 rounded-lg  bg-(--bg-panel) p-3">
 
         {/* Content */}
         <div className="min-w-0 flex-1">

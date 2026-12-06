@@ -537,18 +537,66 @@ function openAiCompatibleProvider(
 // text-based tool protocol (parseToolCalls in agentic.ts).
 const noNativeTools = new Set<string>();
 
-function noNativeToolsKey(s: AISettings): string {
+function modelKey(s: AISettings): string {
   return `${s.provider}|${s.baseUrl}|${s.model}`;
 }
 
 /** Remember that this model rejected native `tools` so buildBody omits them. */
 export function markNoNativeTools(s: AISettings): void {
-  noNativeTools.add(noNativeToolsKey(s));
+  noNativeTools.add(modelKey(s));
 }
 
 /** True once this model has rejected native `tools` with a 400. */
 export function nativeToolsUnsupported(s: AISettings): boolean {
-  return noNativeTools.has(noNativeToolsKey(s));
+  return noNativeTools.has(modelKey(s));
+}
+
+// ---------------------------------------------------------------------------
+// Models that reject images
+// ---------------------------------------------------------------------------
+// A screenshot is sent as an image block. Text-only models answer that with a
+// 400/415/422, which would otherwise kill the whole turn (or a whole swarm
+// child). Once a model rejects an image we remember it for the session and
+// stop attaching screenshots; the tool output still names the saved file.
+const noVision = new Set<string>();
+
+/** Remember that this model rejected image input. */
+export function markNoVision(s: AISettings): void {
+  noVision.add(modelKey(s));
+}
+
+/** True once this model has rejected an image attachment. */
+export function visionUnsupported(s: AISettings): boolean {
+  return noVision.has(modelKey(s));
+}
+
+/** Note added in place of an image so the model knows it went blind. */
+export const IMAGE_OMITTED_NOTE =
+  "(Screenshot image omitted: this model cannot process images. The file path in the text above still points to the saved screenshot.)";
+
+/**
+ * Copy the history with image attachments removed. The transcript passed to
+ * the UI is untouched; only the request body uses this copy.
+ */
+export function historyWithoutImages(history: Message[]): Message[] {
+  return history.map((m) =>
+    m.images?.length
+      ? { ...m, images: undefined, content: `${m.content}\n${IMAGE_OMITTED_NOTE}` }
+      : m,
+  );
+}
+
+/**
+ * True when an API error looks like the model rejecting an image attachment
+ * (or the request being too large because of one). Callers then retry once
+ * without images instead of failing the turn.
+ */
+export function looksLikeImageError(status: number, detail: string): boolean {
+  if (status === 413) return true;
+  if (status !== 400 && status !== 415 && status !== 422 && status !== 500) return false;
+  return /image|vision|multimodal|media|inline.?data|unsupported.*(content|type)|content.*(not|un)supported/i.test(
+    detail,
+  );
 }
 
 export const PROVIDERS: Record<ProviderId, ProviderSpec> = {

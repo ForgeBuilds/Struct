@@ -192,7 +192,8 @@ function StructuredOutput({ item }: { item: AgenticActivityType }) {
           output?: string;
           error?: string;
           rounds?: number;
-          tools?: Array<{ name: string; ok: boolean }>;
+          desktop?: string;
+          tools?: Array<{ name: string; ok: boolean; image?: string }>;
         }>;
       }
     ).agents;
@@ -212,12 +213,30 @@ function StructuredOutput({ item }: { item: AgenticActivityType }) {
                 <span className="shrink-0 font-medium text-[var(--text-primary)]">
                   {agent.role ?? `agent ${i + 1}`}
                 </span>
+                {agent.desktop && (
+                  <span className="shrink-0 rounded bg-(--fill-2) px-1 font-mono text-[9px] text-[var(--accent)]">
+                    {agent.desktop}
+                  </span>
+                )}
                 <span className="truncate text-[var(--text-faint)]">{agent.task}</span>
                 <span className="ml-auto shrink-0 font-mono text-[9.5px] text-[var(--text-faint)]">
                   {agent.rounds ?? 0}r · {agent.tools?.length ?? 0}t
                 </span>
               </summary>
               <div className="border-t border-(--border) px-2 py-1.5">
+                {(() => {
+                  const shot = [...(agent.tools ?? [])]
+                    .reverse()
+                    .find((tool) => tool.image)?.image;
+                  return shot ? (
+                    <img
+                      src={shot}
+                      alt={`${agent.role ?? "agent"} screenshot`}
+                      loading="lazy"
+                      className="mb-1.5 block w-full rounded border border-(--border)"
+                    />
+                  ) : null;
+                })()}
                 {agent.tools && agent.tools.length > 0 && (
                   <ul className="mb-1.5 space-y-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
                     {agent.tools.map((tool, j) => (

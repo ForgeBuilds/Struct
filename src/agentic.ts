@@ -88,6 +88,15 @@ export interface SwarmContext {
   run: (args: Record<string, unknown>) => Promise<ToolResult>;
 }
 
+/**
+ * A scoped transport for `computer_*` commands. The host desktop uses the
+ * default uinput/screen bridge; an isolated child agent passes a virtual
+ * desktop here so its mouse and screenshots never touch the user's screen.
+ */
+export interface ToolDesktop {
+  invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
 export interface AgenticActivity {
   id: string;
   /** Index of the assistant message this tool activity belongs to. */
@@ -558,7 +567,7 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
           type: "string",
           enum: ["shared", "none", "virtual"],
           description:
-            'Desktop access for the sub-agents. "shared" (default) lets them use the real pointer/keyboard; "none" blocks computer_* tools; "virtual" requests an isolated screen per agent (requires xvfb and is not available on every machine).',
+            'Desktop access for the sub-agents. "shared" (default) lets them use the real pointer/keyboard one agent at a time; "none" blocks computer_* tools; "virtual" gives each agent its own isolated screen and pointer (Linux/Xvfb), so they can drive apps simultaneously without touching the real desktop.',
         },
         max_rounds: {
           type: "integer",
@@ -1169,8 +1178,14 @@ async function executeToolUncached(
   args: Record<string, unknown>,
   workspaceRoot?: string | null,
   editor?: EditorContext,
-  swarm?: SwarmContext
+  swarm?: SwarmContext,
+  desktop?: ToolDesktop
 ): Promise<ToolResult> {
+  const computerInvoke = <T = unknown>(
+    command: string,
+    payload?: Record<string, unknown>
+  ) => (desktop ? desktop.invoke<T>(command, payload) : invoke<T>(command, payload));
+
   if (name === "open_browser_preview") {
     const url = typeof args.url === "string" ? args.url.trim() : "";
     if (!url) return { ok: false, output: "A URL is required." };
@@ -1908,7 +1923,7 @@ async function executeToolUncached(
           error?: string;
         };
         try {
-          const info = await invoke<DesktopInfo>("computer_info");
+          const info = await computerInvoke<DesktopInfo>("computer_info");
           const lines: string[] = [];
           if (info.screen) {
             lines.push(
@@ -1952,7 +1967,7 @@ async function executeToolUncached(
           note?: string;
         };
         try {
-          const shot = await invoke<Shot>("computer_screenshot", {
+          const shot = await computerInvoke<Shot>("computer_screenshot", {
             display: typeof args.display === "number" ? args.display : undefined,
             path:
               typeof args.path === "string" && args.path.trim()
@@ -1995,7 +2010,7 @@ async function executeToolUncached(
       }
       case "computer_move": {
         try {
-          const result = await invoke<{ pointer: { x: number; y: number } }>("computer_move", {
+          const result = await computerInvoke<{ pointer: { x: number; y: number } }>("computer_move", {
             x: args.x,
             y: args.y,
           });
@@ -2010,7 +2025,7 @@ async function executeToolUncached(
       }
       case "computer_click": {
         try {
-          const result = await invoke<{
+          const result = await computerInvoke<{
             pointer: { x: number; y: number };
             button: string;
             count: number;
@@ -2031,7 +2046,7 @@ async function executeToolUncached(
       }
       case "computer_scroll": {
         try {
-          const result = await invoke<{
+          const result = await computerInvoke<{
             pointer: { x: number; y: number };
             dy: number;
             dx: number;
@@ -2052,7 +2067,7 @@ async function executeToolUncached(
       }
       case "computer_type": {
         try {
-          const result = await invoke<{ typed: number; skipped?: string }>("computer_type", {
+          const result = await computerInvoke<{ typed: number; skipped?: string }>("computer_type", {
             text: String(args.text ?? ""),
           });
           const skipped = result.skipped
@@ -2071,7 +2086,7 @@ async function executeToolUncached(
         try {
           const key = String(args.key ?? "").trim();
           if (!key) return { ok: false, output: "A key or combo is required, e.g. \"enter\" or \"ctrl+s\"." };
-          await invoke("computer_key", { key });
+          await computerInvoke("computer_key", { key });
           return { ok: true, output: `Pressed ${key}.` };
         } catch (e) {
           return { ok: false, output: `Key press failed: ${e instanceof Error ? e.message : String(e)}` };
@@ -2081,7 +2096,7 @@ async function executeToolUncached(
         try {
           const appName = String(args.app ?? "").trim();
           if (!appName) return { ok: false, output: "An application name or path is required." };
-          const result = await invoke<{
+          const result = await computerInvoke<{
             pid?: number;
             running?: boolean;
             exitCode?: number | null;
@@ -2200,7 +2215,8 @@ export async function executeTool(
   args: Record<string, unknown>,
   workspaceRoot?: string | null,
   editor?: EditorContext,
-  swarm?: SwarmContext
+  swarm?: SwarmContext,
+  desktop?: ToolDesktop
 ): Promise<ToolResult> {
   const useCache = CACHEABLE_TOOLS.has(name);
   const mutates = isDestructive(name) || name.startsWith("mcp_");
@@ -2216,7 +2232,7 @@ export async function executeTool(
   if (mutates) clearToolCache();
 
   const run = (async () => {
-    const result = await executeToolUncached(name, args, workspaceRoot, editor, swarm);
+    const result = await executeToolUncached(name, args, workspaceRoot, editor, swarm, desktop);
     if (useCache && result.ok) rememberToolResult(key, result);
     if (mutates) clearToolCache();
     return result;
@@ -2672,7 +2688,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   computer_type: 'computer_type(text) — type ASCII text into the focused window with the real keyboard; asks approval.',
   computer_key: 'computer_key(key) — press a key or shortcut such as "enter", "ctrl+s" or "alt+F4"; asks approval.',
   computer_open_app: 'computer_open_app(app, args?) — launch a GUI application, URI or file in the user session without blocking; asks approval.',
-  spawn_agents: 'spawn_agents(agents: [{role?, task, tools?}], desktop?, max_rounds?) — run independent sub-agents in parallel; each has its own context and tool loop, works on one task, and reports back. Use for decomposable work (research N topics, review N files). Sub-agents share the workspace; desktop="shared" gives them the real mouse/screen, "none" blocks it.',
+  spawn_agents: 'spawn_agents(agents: [{role?, task, tools?}], desktop?, max_rounds?) — run independent sub-agents in parallel; each has its own context and tool loop, works on one task, and reports back. Use for decomposable work (research N topics, review N files). Sub-agents share the workspace. desktop="shared" gives them the real mouse/screen one round at a time, "none" blocks it, and "virtual" gives each agent its own isolated display (Linux/Xvfb) so they can drive apps simultaneously.',
   git_status: 'git_status() — show the workspace git branch and changed files.',
   git_diff: 'git_diff(staged=false) — show the current (or staged) diff.',
   git_commit: 'git_commit(message) — stage all workspace changes and commit with the message.',
@@ -2737,7 +2753,7 @@ Desktop control (Linux; real mouse + keyboard + screenshots):
 - \`computer_open_app(app, args?)\` — launch a GUI app, URI or file in the user session.
 Computer-use loop: \`computer_info\` → \`computer_screenshot\` → move/click/type → \`computer_screenshot\` to verify. Coordinates are global screen pixels; when a screenshot is of a non-primary display, add that display's origin from \`computer_info\`. Prefer an app's CLI/API when it has one; use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval.
 Agent swarms:
-- \`spawn_agents(agents, desktop?, max_rounds?)\` — run 1–8 independent sub-agents in parallel over the same workspace. Each agent has its own context and tool loop and returns a report; you merge the reports into the final answer. Give each a distinct, self-contained task. Pass \`desktop="shared"\` if they need the real mouse/screen, or \`desktop="none"\` for pure file/research work. Use a swarm for genuinely decomposable tasks; for a single small task, just do it yourself. Approving the call lets the sub-agents work without further per-action prompts.
+- \`spawn_agents(agents, desktop?, max_rounds?)\` — run 1–8 independent sub-agents in parallel over the same workspace. Each agent has its own context and tool loop and returns a report; you merge the reports into the final answer. Give each a distinct, self-contained task. Pass \`desktop="shared"\` if they need the real mouse/screen (rounds are serialized), \`desktop="none"\` for pure file/research work, or \`desktop="virtual"\` to give each agent its own isolated screen and pointer (Linux/Xvfb) for simultaneous app control. Use a swarm for genuinely decomposable tasks; for a single small task, just do it yourself. Approving the call lets the sub-agents work without further per-action prompts.
 
 For website previews, start the dev server with \`run_command(..., background=true)\` so the tool does not wait for the server to stop. Use the localhost URL printed by the server, then call \`open_browser_preview(url)\`.
 

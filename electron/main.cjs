@@ -1591,7 +1591,7 @@ async function invokeB(cmd, a) {
   if (cmd === 'mcp_stdio_stop') return mcpStop(a)
   if (cmd === 'download_file') return dlFile(String(a.url || ''))
   if (cmd === 'launch_downloaded') return launchDl(a)
-  if (cmd.startsWith('computer_')) return computerUse.invoke(cmd, a)
+  if (cmd.startsWith('computer_') || cmd.startsWith('virtual_')) return computerUse.invoke(cmd, a)
   throw new Error('Electron native command is not implemented: ' + cmd)
 }
 

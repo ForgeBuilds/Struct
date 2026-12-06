@@ -345,6 +345,23 @@ function shutdown() {
       rm(dir, { recursive: true, force: true }).catch(() => {})
     }, 500).unref?.()
   }
+  // Tear down every isolated desktop and its apps. virtualStop is async, but
+  // each step only signals processes, so it is safe to fire and forget here.
+  for (const display of Array.from(virtualDesktops.keys())) {
+    try {
+      virtualStop({ id: display })
+    } catch {
+      /* best effort on quit */
+    }
+  }
+  if (x11Dir) {
+    const dir = x11Dir
+    x11Dir = null
+    x11Script = null
+    setTimeout(() => {
+      rm(dir, { recursive: true, force: true }).catch(() => {})
+    }, 500).unref?.()
+  }
 }
 
 /* ── Operations ───────────────────────────────────────────────────────────── */
@@ -524,7 +541,7 @@ function resolveAppTarget(value) {
   return value
 }
 
-async function openApp(args) {
+async function openApp(args, display) {
   const appName = String(args.app || args.command || '').trim()
   if (!appName) throw new Error('open_app needs an application name or path')
 
@@ -536,6 +553,14 @@ async function openApp(args) {
     appName.startsWith('./') ||
     appName.startsWith('../')
   const useOpener = looksLikePathOrUrl || args.openWithDefault === true
+
+  if (display && useOpener) {
+    throw new Error(
+      'On an isolated virtual desktop, launch an application binary directly ' +
+        '(for example app="firefox", args=["https://example.com"]) instead of ' +
+        'opening a URI or file with the desktop opener.',
+    )
+  }
 
   let bin = appName
   let spawnArgs = rawArgs
@@ -552,6 +577,22 @@ async function openApp(args) {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: false,
+      ...(display
+        ? {
+            env: {
+              ...process.env,
+              DISPLAY: display,
+              // Force X11. Without this a GTK/Qt/Firefox app on a Wayland
+              // host can attach to the user's compositor and open there.
+              WAYLAND_DISPLAY: '',
+              XDG_SESSION_TYPE: 'x11',
+              GDK_BACKEND: 'x11',
+              QT_QPA_PLATFORM: 'xcb',
+              SDL_VIDEODRIVER: 'x11',
+              MOZ_ENABLE_WAYLAND: '0',
+            },
+          }
+        : {}),
     })
   } catch (error) {
     throw new Error(
@@ -635,6 +676,536 @@ async function openApp(args) {
   }
 }
 
+/* ── Virtual desktops (Xvfb + XTEST) ─────────────────────────────────────── */
+
+/**
+ * Each virtual desktop is its own Xvfb server with a private pointer and
+ * keyboard, driven by electron/x11Input.py. This is what makes a "swarm" of
+ * desktop agents possible: agent A can drag a slider on :90 while agent B
+ * clicks a button on :91 without either one moving the user's real cursor.
+ */
+
+const virtualDesktops = new Map() // ":90" -> desktop record
+const virtualHelpers = new Map() // ":90" -> helper state
+let x11Script = null
+let x11Dir = null
+let nextDisplayNumber = 90
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function reserveDisplayNumber() {
+  for (let i = 0; i < 100; i++) {
+    const n = nextDisplayNumber++
+    if (!existsSync(`/tmp/.X11-unix/X${n}`) && !existsSync(`/tmp/.X${n}-lock`)) return n
+  }
+  throw new Error('No free X display number is available for a virtual desktop')
+}
+
+async function ensureX11Script() {
+  if (x11Script) return x11Script
+  const source = await readFile(join(__dirname, 'x11Input.py'), 'utf8')
+  x11Dir = await mkdtemp(join(tmpdir(), 'struct-x11-input-'))
+  x11Script = join(x11Dir, 'x11Input.py')
+  await writeFile(x11Script, source, { mode: 0o700 })
+  await chmod(x11Script, 0o700).catch(() => {})
+  return x11Script
+}
+
+function failVirtualHelper(state, error) {
+  if (state.closing) return
+  state.closing = true
+  state.error = error instanceof Error ? error.message : String(error)
+  if (state.hello) {
+    const { reject, timer } = state.hello
+    clearTimeout(timer)
+    state.hello = null
+    reject(error)
+  }
+  if (state.pending) {
+    const { reject, timer } = state.pending
+    clearTimeout(timer)
+    state.pending = null
+    reject(error)
+  }
+  if (virtualHelpers.get(state.display) === state) virtualHelpers.delete(state.display)
+  try {
+    state.child?.kill()
+  } catch {
+    /* already gone */
+  }
+}
+
+function startX11Helper(display) {
+  const existing = virtualHelpers.get(display)
+  if (existing && !existing.closing) return existing.ready
+
+  const state = {
+    display,
+    child: null,
+    ready: null,
+    hello: null,
+    pending: null,
+    buffer: '',
+    stderr: '',
+    closing: false,
+    error: '',
+    queue: Promise.resolve(),
+    width: 0,
+    height: 0,
+  }
+  virtualHelpers.set(display, state)
+
+  state.ready = (async () => {
+    const script = await ensureX11Script()
+    const python = process.env.STRUCT_PYTHON || 'python3'
+    let child
+    try {
+      child = spawn(python, [script, '--display', display], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch (error) {
+      throw new Error(
+        `Could not start the virtual input helper (${python}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+    state.child = child
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      state.buffer += chunk
+      drain(state)
+    })
+    child.stderr.on('data', (chunk) => {
+      state.stderr = (state.stderr + chunk).slice(-4000)
+    })
+    child.on('error', (error) => {
+      const hint =
+        error && error.code === 'ENOENT'
+          ? `Python 3 was not found (tried "${python}"). Install python3 or set STRUCT_PYTHON.`
+          : `Virtual input helper failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+      failVirtualHelper(state, new Error(hint))
+    })
+    child.on('exit', (code, signal) => {
+      if (state.closing) return
+      const detail = state.stderr.trim()
+      failVirtualHelper(
+        state,
+        new Error(
+          `Virtual input helper exited (${code ?? signal ?? 'unknown'})${detail ? `: ${detail}` : ''}`,
+        ),
+      )
+    })
+
+    const hello = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        state.hello = null
+        const error = new Error('Virtual input helper did not become ready in time')
+        failVirtualHelper(state, error)
+        reject(error)
+      }, 8000)
+      state.hello = { resolve, reject, timer }
+    })
+    state.width = Number(hello.width) || 0
+    state.height = Number(hello.height) || 0
+    return state
+  })()
+
+  state.ready.catch(() => {
+    if (virtualHelpers.get(display) === state) virtualHelpers.delete(display)
+  })
+  return state.ready
+}
+
+function sendVirtual(display, command, timeoutMs = 20000) {
+  return startX11Helper(display).then((state) => {
+    const task = state.queue.then(
+      () =>
+        new Promise((resolve, reject) => {
+          if (state.closing) {
+            reject(new Error(state.error || 'Virtual input helper is not running'))
+            return
+          }
+          const timer = setTimeout(() => {
+            if (state.pending) state.pending = null
+            reject(new Error('Virtual input helper command timed out'))
+            try {
+              state.child?.kill()
+            } catch {
+              /* already gone */
+            }
+          }, timeoutMs)
+          state.pending = { resolve, reject, timer }
+          try {
+            state.child.stdin.write(`${JSON.stringify(command)}\n`, (error) => {
+              if (!error) return
+              if (state.pending) {
+                clearTimeout(timer)
+                state.pending = null
+                reject(error)
+              }
+            })
+          } catch (error) {
+            clearTimeout(timer)
+            state.pending = null
+            reject(error)
+          }
+        }),
+    )
+    state.queue = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  })
+}
+
+async function waitForDisplay(number, timeoutMs = 9000, onError) {
+  const socket = `/tmp/.X11-unix/X${number}`
+  const deadline = Date.now() + timeoutMs
+  while (!existsSync(socket)) {
+    if (onError) {
+      const error = onError()
+      if (error) throw error
+    }
+    if (Date.now() > deadline) throw new Error('Xvfb did not create its display socket in time')
+    await delay(60)
+  }
+  // Give the server a beat to finish initialising before the helper connects.
+  await delay(80)
+}
+
+function requireVirtual(args) {
+  const id = String(args.id || args.display || '').trim()
+  const record = virtualDesktops.get(id)
+  if (!record) throw new Error(`Virtual desktop "${id || '(none)'}" is not running.`)
+  return record
+}
+
+async function virtualStart(args = {}) {
+  if (!IS_LINUX) {
+    throw new Error('Virtual desktops are currently implemented for Linux (Xvfb + XTEST).')
+  }
+  const width = clamp(Math.round(Number(args.width) || 1280), 320, 2560)
+  const height = clamp(Math.round(Number(args.height) || 800), 240, 1600)
+  const number = reserveDisplayNumber()
+  const display = `:${number}`
+  const record = {
+    id: display,
+    number,
+    display,
+    width,
+    height,
+    child: null,
+    stderr: '',
+    spawnError: null,
+    pointer: { x: 0, y: 0 },
+    apps: new Set(),
+    stopping: false,
+    spawnedAt: Date.now(),
+  }
+  virtualDesktops.set(display, record)
+
+  let child
+  try {
+    child = spawn(
+      'Xvfb',
+      [display, '-screen', '0', `${width}x${height}x24`, '-ac', '-nolisten', 'tcp'],
+      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
+    )
+  } catch (error) {
+    virtualDesktops.delete(display)
+    throw new Error(
+      `Could not launch Xvfb: ${error instanceof Error ? error.message : String(error)}. ` +
+        'Install it with "sudo apt install xvfb".',
+    )
+  }
+  record.child = child
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk) => {
+    record.stderr = (record.stderr + chunk).slice(-4000)
+  })
+  child.on('error', (error) => {
+    record.spawnError = error
+  })
+  child.on('exit', (code, signal) => {
+    if (record.stopping) return
+    if (virtualDesktops.get(display) === record) virtualDesktops.delete(display)
+    const state = virtualHelpers.get(display)
+    if (state) {
+      failVirtualHelper(
+        state,
+        new Error(
+          `Xvfb ${display} exited (${code ?? signal ?? 'unknown'})${
+            record.stderr.trim() ? `: ${record.stderr.trim()}` : ''
+          }`,
+        ),
+      )
+    }
+  })
+
+  try {
+    await waitForDisplay(number, 9000, () => record.spawnError)
+    const state = await startX11Helper(display)
+    record.width = state.width || width
+    record.height = state.height || height
+  } catch (error) {
+    await virtualStop({ id: display }).catch(() => {})
+    const spawnError = record.spawnError
+    const reason = spawnError
+      ? `${spawnError.message}${
+          spawnError.code === 'ENOENT'
+            ? ' — install it with "sudo apt install xvfb"'
+            : ''
+        }`
+      : error instanceof Error
+        ? error.message
+        : String(error)
+    const stderr = record.stderr.trim()
+    throw new Error(
+      `Could not start the virtual desktop: ${reason}${stderr ? `\n${stderr}` : ''}`,
+    )
+  }
+
+  return {
+    ok: true,
+    id: display,
+    display,
+    width: record.width,
+    height: record.height,
+    backend: 'xvfb',
+  }
+}
+
+async function virtualStop(args = {}) {
+  const id = String(args.id || args.display || '').trim()
+  const record = virtualDesktops.get(id)
+  const state = virtualHelpers.get(id)
+
+  if (state) {
+    state.closing = true
+    try {
+      state.child?.stdin.write('{"op":"quit"}\n')
+    } catch {
+      /* already gone */
+    }
+    const child = state.child
+    setTimeout(() => {
+      try {
+        child?.kill('SIGTERM')
+      } catch {
+        /* already gone */
+      }
+    }, 200).unref?.()
+    virtualHelpers.delete(id)
+  }
+
+  if (record) {
+    record.stopping = true
+    for (const pid of record.apps) {
+      try {
+        process.kill(-pid, 'SIGTERM')
+      } catch {
+        try {
+          process.kill(pid, 'SIGTERM')
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+    record.apps.clear()
+    const child = record.child
+    try {
+      child?.kill('SIGTERM')
+    } catch {
+      /* already gone */
+    }
+    setTimeout(() => {
+      try {
+        child?.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+    }, 700).unref?.()
+    virtualDesktops.delete(id)
+  }
+
+  return { ok: true, id, stopped: Boolean(record || state) }
+}
+
+function virtualInfo(record) {
+  const bounds = { x: 0, y: 0, width: record.width, height: record.height }
+  return {
+    ok: true,
+    platform: process.platform,
+    backend: 'xvfb',
+    virtual: true,
+    display: record.display,
+    capabilities: {
+      screenshot: true,
+      pointer: true,
+      keyboard: true,
+      openApp: true,
+      absolutePointer: true,
+    },
+    pointer: { ...record.pointer },
+    screen: { x: 0, y: 0, width: record.width, height: record.height },
+    displays: [
+      {
+        index: 0,
+        id: record.display,
+        label: `Virtual desktop ${record.display}`,
+        bounds,
+        workArea: bounds,
+        scaleFactor: 1,
+        primary: true,
+      },
+    ],
+    notes:
+      `This is an isolated virtual desktop (${record.display}, ` +
+      `${record.width}x${record.height}). It has its own pointer and windows; ` +
+      "nothing here touches the user's real screen.",
+  }
+}
+
+async function virtualMoveTo(record, x, y) {
+  const nx = Number(x)
+  const ny = Number(y)
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    throw new Error('Pointer coordinates must be finite numbers')
+  }
+  const px = clamp(Math.round(nx), 0, record.width - 1)
+  const py = clamp(Math.round(ny), 0, record.height - 1)
+  await sendVirtual(record.display, { op: 'move', x: px, y: py })
+  record.pointer = { x: px, y: py }
+  return record.pointer
+}
+
+async function virtualMove(record, args) {
+  const pointer = await virtualMoveTo(record, args.x, args.y)
+  return { ok: true, pointer }
+}
+
+async function virtualClick(record, args) {
+  let pointer = { ...record.pointer }
+  if (args.x !== undefined || args.y !== undefined) {
+    if (args.x === undefined || args.y === undefined) {
+      throw new Error('click needs both x and y, or neither')
+    }
+    pointer = await virtualMoveTo(record, args.x, args.y)
+  }
+  const button = ['left', 'right', 'middle'].includes(String(args.button))
+    ? String(args.button)
+    : 'left'
+  const count = clamp(Math.round(Number(args.count) || 1), 1, 3)
+  await sendVirtual(record.display, { op: 'click', button, count })
+  return { ok: true, pointer, button, count }
+}
+
+async function virtualScroll(record, args) {
+  let pointer = { ...record.pointer }
+  if (args.x !== undefined || args.y !== undefined) {
+    if (args.x === undefined || args.y === undefined) {
+      throw new Error('scroll needs both x and y when moving first')
+    }
+    pointer = await virtualMoveTo(record, args.x, args.y)
+  }
+  const dy = Math.round(Number(args.dy) || 0)
+  const dx = Math.round(Number(args.dx) || 0)
+  if (!dy && !dx) throw new Error('scroll needs dy and/or dx')
+  await sendVirtual(record.display, { op: 'scroll', dy, dx })
+  return { ok: true, pointer, dy, dx }
+}
+
+async function virtualType(record, args) {
+  const text = typeof args.text === 'string' ? args.text : ''
+  if (!text) throw new Error('type needs text')
+  const result = await sendVirtual(record.display, { op: 'type', text })
+  return {
+    ok: true,
+    typed: result.typed,
+    skipped: result.skipped || '',
+    pointer: { ...record.pointer },
+  }
+}
+
+async function virtualKey(record, args) {
+  const key = typeof args.key === 'string' ? args.key.trim() : ''
+  if (!key) throw new Error('key needs a key or combo, e.g. "ctrl+s"')
+  await sendVirtual(record.display, { op: 'key', key })
+  return { ok: true, key, pointer: { ...record.pointer } }
+}
+
+async function virtualScreenshot(record, args = {}) {
+  const result = await sendVirtual(record.display, { op: 'screenshot' }, 25000)
+  if (!result.png) throw new Error('The virtual desktop returned an empty screenshot')
+
+  const { nativeImage } = electron()
+  let image = nativeImage.createFromBuffer(Buffer.from(result.png, 'base64'))
+  if (image.isEmpty()) throw new Error('The virtual desktop screenshot could not be decoded')
+
+  const maxWidth = clamp(
+    Math.round(Number(args.maxWidth) || 1400),
+    320,
+    MAX_CAPTURE_WIDTH,
+  )
+  const format = args.format === 'png' ? 'png' : 'jpeg'
+  const original = image.getSize()
+  if (original.width > maxWidth) {
+    image = image.resize({ width: maxWidth, quality: 'good' })
+  }
+  const size = image.getSize()
+  const buffer = format === 'png' ? image.toPNG() : image.toJPEG(82)
+  const thumb = size.width > 480 ? image.resize({ width: 480, quality: 'good' }) : image
+  const thumbBuffer = thumb.toJPEG(72)
+
+  const ext = format === 'png' ? 'png' : 'jpg'
+  const path =
+    typeof args.path === 'string' && args.path.trim()
+      ? args.path
+      : join(await ensureShotDir(), `virtual-${record.number}-${Date.now()}.${ext}`)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, buffer)
+  const mime = format === 'png' ? 'image/png' : 'image/jpeg'
+
+  return {
+    ok: true,
+    path,
+    width: size.width,
+    height: size.height,
+    mime,
+    dataUrl: `data:${mime};base64,${buffer.toString('base64')}`,
+    thumbUrl: `data:image/jpeg;base64,${thumbBuffer.toString('base64')}`,
+    display: {
+      index: 0,
+      id: record.display,
+      label: `Virtual desktop ${record.display}`,
+      bounds: { x: 0, y: 0, width: record.width, height: record.height },
+      workArea: { x: 0, y: 0, width: record.width, height: record.height },
+      scaleFactor: 1,
+      primary: true,
+    },
+    pointer: { ...record.pointer },
+    capturedAt: new Date().toISOString(),
+    note:
+      `Screenshot of isolated virtual desktop ${record.display} ` +
+      `(${record.width}x${record.height}) saved to ${path}. Coordinates are ` +
+      `local to this desktop; pointer is at ${record.pointer.x},${record.pointer.y}.`,
+  }
+}
+
+async function virtualOpenApp(record, args) {
+  const result = await openApp(args, record.display)
+  if (result.pid) record.apps.add(result.pid)
+  return result
+}
+
 /* ── Router ───────────────────────────────────────────────────────────────── */
 
 async function invoke(command, args = {}) {
@@ -656,6 +1227,37 @@ async function invoke(command, args = {}) {
       return keyCombo(a)
     case 'computer_open_app':
       return openApp(a)
+    case 'virtual_start':
+      return virtualStart(a)
+    case 'virtual_stop':
+      return virtualStop(a)
+    case 'virtual_list':
+      return {
+        ok: true,
+        desktops: Array.from(virtualDesktops.values()).map((r) => ({
+          id: r.id,
+          width: r.width,
+          height: r.height,
+          pointer: { ...r.pointer },
+          apps: r.apps.size,
+        })),
+      }
+    case 'virtual_info':
+      return virtualInfo(requireVirtual(a))
+    case 'virtual_screenshot':
+      return virtualScreenshot(requireVirtual(a), a)
+    case 'virtual_move':
+      return virtualMove(requireVirtual(a), a)
+    case 'virtual_click':
+      return virtualClick(requireVirtual(a), a)
+    case 'virtual_scroll':
+      return virtualScroll(requireVirtual(a), a)
+    case 'virtual_type':
+      return virtualType(requireVirtual(a), a)
+    case 'virtual_key':
+      return virtualKey(requireVirtual(a), a)
+    case 'virtual_open_app':
+      return virtualOpenApp(requireVirtual(a), a)
     default:
       throw new Error(`Unknown computer command: ${command}`)
   }
