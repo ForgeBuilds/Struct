@@ -1629,6 +1629,14 @@ function launchDl(a) {
   const isLinux = process.platform === 'linux'
   const isMac = process.platform === 'darwin'
 
+  // Package installers (.deb / .rpm) are not directly executable — trying to
+  // spawn them (through a shell) always fails, and the forced app.quit() below
+  // would then close the app anyway. Hand back an error so the renderer falls
+  // back to opening the releases page for the user to install manually.
+  if (/\.(deb|rpm)$/i.test(t)) {
+    throw new Error('Linux package installers cannot be launched directly')
+  }
+
   // Set up spawn options based on platform
   const spawnOptions = {
     detached: true,

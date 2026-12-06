@@ -58,7 +58,8 @@ export default function UpdateNotification({
       const message = err instanceof Error ? err.message : String(err);
       if (
         message.includes("download failed") ||
-        message.includes("server returned")
+        message.includes("server returned") ||
+        message.includes("cannot be launched")
       ) {
         // The in-app download path failed — hand the user off to the release
         // page so they can still get the installer.
