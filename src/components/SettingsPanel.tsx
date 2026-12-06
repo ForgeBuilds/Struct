@@ -1126,7 +1126,7 @@ export default function SettingsPanel({
           
           <div className="hidden px-3 py-2.5 text-[10px] text-[var(--text-faint)] sm:block">
             <div ref={buildsInfoRef} className="relative flex items-center justify-between gap-2">
-              <span className="relative">V1.17.0</span>
+              <span className="relative">V1.18.0</span>
               <button
                 type="button"
                 aria-label={t("settings.aboutBuilds")}
@@ -2295,7 +2295,7 @@ export default function SettingsPanel({
                   </div>
                   <div>
                     <p className="text-[13px] font-medium text-[var(--text-primary)]">Struct</p>
-                    <p className="text-[11px] text-[var(--text-muted)]">v1.17.0</p>
+                    <p className="text-[11px] text-[var(--text-muted)]">v1.18.0</p>
                   </div>
                 </div>
 

@@ -1,7 +1,7 @@
 {
   "name": "struct",
   "private": true,
-  "version": "1.17.0",
+  "version": "1.18.0",
   "desktopName": "com.lumorixstudios.agenticcoder",
   "description": "Struct - a fast, local-first AI coding agent in a single native window(lumorixstudios has been renamed to forgebuilds)",
   "author": "ForgeBuilds<madhusudhant207@gmail.com>",
@@ -95,7 +95,7 @@
     "liquid-gooey": "^0.2.1",
     "lucide-react": "^1.8.0",
     "react-router-dom": "^7.14.0",
-    "recharts": "^3.8.1",
+    "recharts": "^3.11.3",
     "shadcn": "^4.2.0",
     "simple-icons": "^16.31.0",
     "tar": "^7.4.3",
