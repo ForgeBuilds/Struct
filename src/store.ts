@@ -106,9 +106,13 @@ export async function saveSessions(sessions: ChatSession[]): Promise<void> {
   const cleaned = sessions.map((s) => {
     const { apiKey, ...rest } = s.settings ?? ({} as AISettings);
     void apiKey;
-    return s.settings
-      ? { ...s, settings: { ...rest, apiKey: "" } as AISettings }
-      : s;
+    return {
+      ...s,
+      messages: withoutTransientImages(s.messages),
+      ...(s.settings
+        ? { settings: { ...rest, apiKey: "" } as AISettings }
+        : {}),
+    };
   });
   const raw = JSON.stringify(cleaned);
   if (inTauri()) {
@@ -148,8 +152,17 @@ export async function loadChatHistory(): Promise<Message[]> {
   }
 }
 
+/** Screenshots are only needed while the model is working. Persisting them
+ *  would grow session files without bound, so drop the image payloads (the
+ *  screenshot file paths stay in the tool activity data). */
+function withoutTransientImages(messages: Message[]): Message[] {
+  return messages.map((m) =>
+    m.images?.length ? { ...m, images: undefined } : m
+  );
+}
+
 export async function saveChatHistory(messages: Message[]): Promise<void> {
-  const raw = JSON.stringify(messages.slice(-200));
+  const raw = JSON.stringify(withoutTransientImages(messages).slice(-200));
   if (inTauri()) {
     const ok = await diskWrite("neochat.history.v2", raw);
     if (!ok) lsWrite("neochat.history.v2", raw);

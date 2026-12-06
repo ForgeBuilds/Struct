@@ -1368,9 +1368,14 @@ export default function SettingsPanel({
                     <LocalModels
                       onClose={() => setShowLocalModels(false)}
                       onSelectModel={async (selection) => {
-                        // Only close the browser when the model is usable.
+                        // Only close the browser when the model is usable. On
+                        // success also close the settings dialog so the user
+                        // lands straight back in the composer.
                         const err = (await onSelectLocalModel(selection)) ?? null;
-                        if (!err) setShowLocalModels(false);
+                        if (!err) {
+                          setShowLocalModels(false);
+                          onClose();
+                        }
                         return err;
                       }}
                       selectedModel={aiSettings.model}

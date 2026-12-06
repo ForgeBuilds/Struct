@@ -55,6 +55,8 @@ const llamacpp = require('./llamacpp.cjs')
 /* Embedded FreeLLMAPI router for the FreeLLMAPI provider preset. */
 const freellmapi = require('./freellmapi.cjs')
 const freecad = require('./freecad.cjs')
+/* Generic desktop control: screenshots + absolute pointer/keyboard (Linux). */
+const computerUse = require('./computerUse.cjs')
 
 /* ── Spotify OAuth loopback (Authorization Code + PKCE) ─────────────────────
  * Spotify only accepts HTTPS or loopback redirect URIs, so the consent
@@ -1589,6 +1591,7 @@ async function invokeB(cmd, a) {
   if (cmd === 'mcp_stdio_stop') return mcpStop(a)
   if (cmd === 'download_file') return dlFile(String(a.url || ''))
   if (cmd === 'launch_downloaded') return launchDl(a)
+  if (cmd.startsWith('computer_')) return computerUse.invoke(cmd, a)
   throw new Error('Electron native command is not implemented: ' + cmd)
 }
 
@@ -1708,6 +1711,7 @@ if (gotLock) {
     if (ollamaChild && !ollamaChild.killed) { try { ollamaChild.kill() } catch {} }
     // Stop the managed llama-server so it does not outlive the app.
     try { llamacpp.stopServer() } catch {}
+    try { computerUse.shutdown() } catch {}
     freellmapi.stop()
   })
 }

@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useTranslation } from "../src/i18n";
+// import { useTranslation } from "../src/i18n";
 
 interface ThinkingIndicatorProps {
   label?: string;
@@ -10,8 +10,8 @@ export default function ThinkingIndicator({
   label,
   className = "",
 }: ThinkingIndicatorProps) {
-  const { t } = useTranslation();
-  const resolvedLabel = label ?? t("app.thinking");
+  // const { t } = useTranslation();
+  const resolvedLabel = label ?? "";
   return (
     <span
       role="status"
@@ -19,7 +19,7 @@ export default function ThinkingIndicator({
       className={`pointer-events-none select-none inline-flex items-center gap-2 ${className}`}
     >
       <span aria-hidden="true" className="inline-flex items-end gap-1">
-        {[0, 1, 2].map((index) => (
+        {[0, 1, 2, 3, 4].map((index) => (
           <span
             key={index}
             className="h-2 w-2 rounded-full bg-current animate-thinking-wave"

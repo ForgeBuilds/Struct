@@ -31,6 +31,14 @@ export type ToolName =
   | "copy_file"
   | "file_info"
   | "run_command"
+  | "computer_info"
+  | "computer_screenshot"
+  | "computer_move"
+  | "computer_click"
+  | "computer_scroll"
+  | "computer_type"
+  | "computer_key"
+  | "computer_open_app"
   | "git_status"
   | "git_diff"
   | "git_commit"
@@ -67,6 +75,8 @@ export interface ToolResult {
   ok: boolean;
   output: string;
   data?: unknown; // Structured data for professional UI rendering (e.g., FsEntry[])
+  /** Images (data URLs) to replay to vision-capable models with this result. */
+  images?: string[];
 }
 
 export interface AgenticActivity {
@@ -107,6 +117,11 @@ const DESTRUCTIVE: ToolName[] = [
   "rename",
   "copy_file",
   "run_command",
+  "computer_click",
+  "computer_scroll",
+  "computer_type",
+  "computer_key",
+  "computer_open_app",
   "http_request",
   "git_commit",
   "gmail_send",
@@ -135,6 +150,14 @@ const TOOL_NAME_SET = new Set<string>([
   "copy_file",
   "file_info",
   "run_command",
+  "computer_info",
+  "computer_screenshot",
+  "computer_move",
+  "computer_click",
+  "computer_scroll",
+  "computer_type",
+  "computer_key",
+  "computer_open_app",
   "git_status",
   "git_diff",
   "git_commit",
@@ -397,6 +420,95 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         background: { type: "boolean", description: "Start a long-running process such as a website development server without waiting for it to exit. Returns after the server reports ready or a short startup wait." },
       },
       required: ["command"],
+    },
+  },
+  computer_info: {
+    description:
+      "Describe the desktop: screen size and origin, every display, the current pointer position, and which computer-control capabilities are available. Call this once before clicking so you know the coordinate space.",
+    parameters: { type: "object", properties: {}, required: [] },
+  },
+  computer_screenshot: {
+    description:
+      "Capture the screen (or one display) and return the image plus a saved file path. Use it to see what is on screen before deciding where to click. Screenshots include the Struct window, so minimize/switch away first when working in another app.",
+    parameters: {
+      type: "object",
+      properties: {
+        display: { type: "integer", description: "Display index from computer_info (default: primary)." },
+        path: { type: "string", description: "Optional file path to save the image to." },
+        max_width: { type: "integer", description: "Maximum image width in pixels (default 1400)." },
+        format: { type: "string", enum: ["jpeg", "png"], description: "Image format (default jpeg)." },
+      },
+      required: [],
+    },
+  },
+  computer_move: {
+    description:
+      "Move the real mouse pointer to absolute screen coordinates. This only moves the pointer; it does not click.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "integer", description: "Absolute screen X coordinate." },
+        y: { type: "integer", description: "Absolute screen Y coordinate." },
+      },
+      required: ["x", "y"],
+    },
+  },
+  computer_click: {
+    description:
+      "Click the real mouse at absolute screen coordinates (or at the current pointer when x/y are omitted). Clicking can change or delete things in other apps, so it asks for approval.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "integer", description: "Optional absolute X; omit to click where the pointer is." },
+        y: { type: "integer", description: "Optional absolute Y; omit to click where the pointer is." },
+        button: { type: "string", enum: ["left", "right", "middle"], description: "Mouse button (default left)." },
+        count: { type: "integer", description: "Click count 1-3 (default 1; 2 = double-click)." },
+      },
+      required: [],
+    },
+  },
+  computer_scroll: {
+    description:
+      "Scroll the mouse wheel (optionally moving to x/y first). Positive dy scrolls up, negative dy scrolls down; dx scrolls horizontally.",
+    parameters: {
+      type: "object",
+      properties: {
+        dy: { type: "integer", description: "Vertical wheel steps (positive = up)." },
+        dx: { type: "integer", description: "Horizontal wheel steps." },
+        x: { type: "integer", description: "Optional absolute X to move to first." },
+        y: { type: "integer", description: "Optional absolute Y to move to first." },
+      },
+      required: [],
+    },
+  },
+  computer_type: {
+    description:
+      "Type text with the real keyboard into whatever window has focus. Uses a US keyboard layout; non-ASCII characters are skipped and reported. Click the target field first.",
+    parameters: {
+      type: "object",
+      properties: { text: { type: "string", description: "Text to type (ASCII)." } },
+      required: ["text"],
+    },
+  },
+  computer_key: {
+    description:
+      "Press a key or key combination in the focused window, e.g. \"enter\", \"tab\", \"ctrl+s\", \"alt+F4\", \"super\", \"ctrl+shift+t\".",
+    parameters: {
+      type: "object",
+      properties: { key: { type: "string", description: "Key or combo, joined with '+'." } },
+      required: ["key"],
+    },
+  },
+  computer_open_app: {
+    description:
+      "Launch a desktop application, URI or file with the operating system. Pass the command name (e.g. \"blender\", \"gnome-calculator\") and optional arguments. Use this instead of run_command for GUI apps so it opens in the user's session and does not block.",
+    parameters: {
+      type: "object",
+      properties: {
+        app: { type: "string", description: "Application command, absolute path, or http(s)/file URI." },
+        args: { type: "array", items: { type: "string" }, description: "Optional command-line arguments." },
+      },
+      required: ["app"],
     },
   },
   web_search: {
@@ -1723,6 +1835,217 @@ async function executeToolUncached(
           return { ok: true, output: `Created GitHub issue #${issue.number}: ${issue.html_url}` };
         } catch (e) { return { ok: false, output: `GitHub issue creation failed: ${e instanceof Error ? e.message : String(e)}` }; }
       }
+      case "computer_info": {
+        type DesktopInfo = {
+          backend?: string;
+          screen?: { x: number; y: number; width: number; height: number };
+          displays?: Array<{
+            index: number;
+            label: string;
+            bounds: { x: number; y: number; width: number; height: number };
+            primary?: boolean;
+          }>;
+          pointer?: { x: number; y: number };
+          notes?: string;
+          error?: string;
+        };
+        try {
+          const info = await invoke<DesktopInfo>("computer_info");
+          const lines: string[] = [];
+          if (info.screen) {
+            lines.push(
+              `Screen: ${info.screen.width}x${info.screen.height} at (${info.screen.x},${info.screen.y}).`
+            );
+          }
+          if (info.displays?.length) {
+            lines.push(
+              `Displays: ${info.displays
+                .map(
+                  (d) =>
+                    `#${d.index} "${d.label}" ${d.bounds.width}x${d.bounds.height} at (${d.bounds.x},${d.bounds.y})${d.primary ? " primary" : ""}`
+                )
+                .join("; ")}`
+            );
+          }
+          if (info.pointer) {
+            lines.push(`Pointer: (${info.pointer.x},${info.pointer.y}).`);
+          }
+          lines.push(`Input backend: ${info.backend ?? "unknown"}.`);
+          if (info.notes) lines.push(info.notes);
+          if (info.error) lines.push(`Input error: ${info.error}`);
+          return { ok: true, output: lines.join("\n"), data: info };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `Desktop info failed: ${e instanceof Error ? e.message : String(e)}`,
+          };
+        }
+      }
+      case "computer_screenshot": {
+        type Shot = {
+          path: string;
+          width: number;
+          height: number;
+          mime: string;
+          dataUrl?: string;
+          thumbUrl?: string;
+          display?: { index: number; label: string; bounds: { x: number; y: number; width: number; height: number } };
+          pointer?: { x: number; y: number };
+          note?: string;
+        };
+        try {
+          const shot = await invoke<Shot>("computer_screenshot", {
+            display: typeof args.display === "number" ? args.display : undefined,
+            path:
+              typeof args.path === "string" && args.path.trim()
+                ? resolveFsPath(args.path, workspaceRoot)
+                : undefined,
+            maxWidth: typeof args.max_width === "number" ? args.max_width : undefined,
+            format: args.format === "png" ? "png" : "jpeg",
+          });
+          const lines = [
+            shot.note ?? `Screenshot saved to ${shot.path}.`,
+            `Image: ${shot.width}x${shot.height} ${shot.mime}.`,
+          ];
+          if (shot.display) {
+            lines.push(
+              `Display #${shot.display.index} "${shot.display.label}" origin (${shot.display.bounds.x},${shot.display.bounds.y}).`
+            );
+          }
+          return {
+            ok: true,
+            output: lines.join("\n"),
+            data: {
+              screenshot: {
+                path: shot.path,
+                width: shot.width,
+                height: shot.height,
+                mime: shot.mime,
+                display: shot.display,
+                pointer: shot.pointer,
+                thumbUrl: shot.thumbUrl,
+              },
+            },
+            images: shot.dataUrl ? [shot.dataUrl] : undefined,
+          };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `Screenshot failed: ${e instanceof Error ? e.message : String(e)}`,
+          };
+        }
+      }
+      case "computer_move": {
+        try {
+          const result = await invoke<{ pointer: { x: number; y: number } }>("computer_move", {
+            x: args.x,
+            y: args.y,
+          });
+          return {
+            ok: true,
+            output: `Pointer moved to (${result.pointer.x},${result.pointer.y}).`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Pointer move failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_click": {
+        try {
+          const result = await invoke<{
+            pointer: { x: number; y: number };
+            button: string;
+            count: number;
+          }>("computer_click", {
+            x: args.x,
+            y: args.y,
+            button: args.button,
+            count: args.count,
+          });
+          return {
+            ok: true,
+            output: `${result.button === "left" ? "Left" : result.button === "right" ? "Right" : "Middle"}-clicked ${result.count > 1 ? `${result.count} times ` : ""}at (${result.pointer.x},${result.pointer.y}).`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Click failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_scroll": {
+        try {
+          const result = await invoke<{
+            pointer: { x: number; y: number };
+            dy: number;
+            dx: number;
+          }>("computer_scroll", {
+            dy: args.dy,
+            dx: args.dx,
+            x: args.x,
+            y: args.y,
+          });
+          return {
+            ok: true,
+            output: `Scrolled (dx=${result.dx}, dy=${result.dy}) at (${result.pointer.x},${result.pointer.y}).`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Scroll failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_type": {
+        try {
+          const result = await invoke<{ typed: number; skipped?: string }>("computer_type", {
+            text: String(args.text ?? ""),
+          });
+          const skipped = result.skipped
+            ? ` Skipped unsupported characters: ${JSON.stringify(result.skipped)}.`
+            : "";
+          return {
+            ok: true,
+            output: `Typed ${result.typed} character(s).${skipped}`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Typing failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_key": {
+        try {
+          const key = String(args.key ?? "").trim();
+          if (!key) return { ok: false, output: "A key or combo is required, e.g. \"enter\" or \"ctrl+s\"." };
+          await invoke("computer_key", { key });
+          return { ok: true, output: `Pressed ${key}.` };
+        } catch (e) {
+          return { ok: false, output: `Key press failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_open_app": {
+        try {
+          const appName = String(args.app ?? "").trim();
+          if (!appName) return { ok: false, output: "An application name or path is required." };
+          const result = await invoke<{
+            pid?: number;
+            running?: boolean;
+            exitCode?: number | null;
+            stdout?: string;
+            stderr?: string;
+          }>("computer_open_app", {
+            app: appName,
+            args: Array.isArray(args.args) ? args.args : undefined,
+          });
+          const detail = result.running
+            ? `still running${result.pid ? ` (pid ${result.pid})` : ""}`
+            : `exited with code ${String(result.exitCode ?? 0)}`;
+          const extra = [result.stdout, result.stderr].filter(Boolean).join("\n");
+          return {
+            ok: true,
+            output: `Launched "${appName}" — ${detail}.${extra ? `\n${extra}` : ""}`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Launch failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
       default:
         return {
           ok: false,
@@ -2205,6 +2528,14 @@ export const TOOL_LABELS: Record<ToolName, string> = {
   copy_file: "Copy file",
   file_info: "File info",
   run_command: "Run command",
+  computer_info: "Describe desktop",
+  computer_screenshot: "Capture screen",
+  computer_move: "Move pointer",
+  computer_click: "Click",
+  computer_scroll: "Scroll",
+  computer_type: "Type text",
+  computer_key: "Press key",
+  computer_open_app: "Open app",
   git_status: "Git status",
   git_diff: "Git diff",
   git_commit: "Git commit",
@@ -2246,6 +2577,14 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   copy_file: 'copy_file(path, new_path) — copy a file to a new location.',
   file_info: 'file_info(path) — get a path\'s size, type and last-modified time.',
   run_command: 'run_command(command, cwd?, timeout_secs=120, background=false) — run a shell command and capture its output. Set background=true for long-running processes such as npm run dev; it returns after ready output or a short startup wait. Use timeout_secs for foreground builds and tests.',
+  computer_info: 'computer_info() — report screen size/origin, displays, pointer position and available desktop-control capabilities. Call this before clicking.',
+  computer_screenshot: 'computer_screenshot(display?, path?, max_width?, format?) — capture the screen (or one display) and return the image. Use it before and after UI actions to verify state.',
+  computer_move: 'computer_move(x, y) — move the real pointer to absolute screen coordinates.',
+  computer_click: 'computer_click(x?, y?, button="left", count=1) — click at absolute coordinates (or the current pointer) with the real mouse; asks approval.',
+  computer_scroll: 'computer_scroll(dy?, dx?, x?, y?) — scroll the mouse wheel, optionally moving first.',
+  computer_type: 'computer_type(text) — type ASCII text into the focused window with the real keyboard; asks approval.',
+  computer_key: 'computer_key(key) — press a key or shortcut such as "enter", "ctrl+s" or "alt+F4"; asks approval.',
+  computer_open_app: 'computer_open_app(app, args?) — launch a GUI application, URI or file in the user session without blocking; asks approval.',
   git_status: 'git_status() — show the workspace git branch and changed files.',
   git_diff: 'git_diff(staged=false) — show the current (or staged) diff.',
   git_commit: 'git_commit(message) — stage all workspace changes and commit with the message.',
@@ -2302,6 +2641,13 @@ System:
 - \`env_info()\`
 - \`analyze_project_structure()\`
 - \`open_browser_preview(url)\` — open a website or running local development server in Struct's browser tab when the user asks to preview it.
+Desktop control (Linux; real mouse + keyboard + screenshots):
+- \`computer_info()\` — screen size/origin, display list, pointer position and capabilities. Call this before clicking.
+- \`computer_screenshot(display?, path?, max_width?, format?)\` — capture the screen so you can see the current UI.
+- \`computer_move(x, y)\`, \`computer_click(x?, y?, button?, count?)\`, \`computer_scroll(dy?, dx?, x?, y?)\` — absolute pointer control.
+- \`computer_type(text)\`, \`computer_key(key)\` — type text or press shortcuts in the focused window.
+- \`computer_open_app(app, args?)\` — launch a GUI app, URI or file in the user session.
+Computer-use loop: \`computer_info\` → \`computer_screenshot\` → move/click/type → \`computer_screenshot\` to verify. Coordinates are global screen pixels; when a screenshot is of a non-primary display, add that display's origin from \`computer_info\`. Prefer an app's CLI/API when it has one; use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval.
 
 For website previews, start the dev server with \`run_command(..., background=true)\` so the tool does not wait for the server to stop. Use the localhost URL printed by the server, then call \`open_browser_preview(url)\`.
 

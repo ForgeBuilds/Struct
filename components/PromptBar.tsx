@@ -30,7 +30,7 @@ import {
   Tick02Icon,
   
 } from '@hugeicons/core-free-icons';
-import { IoInformation, IoInformationOutline, IoSpeedometerOutline } from 'react-icons/io5';
+import { IoInformationOutline, IoSpeedometerOutline } from 'react-icons/io5';
 
 export interface PromptBarSource {
   key: string;

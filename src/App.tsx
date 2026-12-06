@@ -123,7 +123,7 @@ import { getActiveLanguage, setActiveLanguage } from "./i18n";
 import { IoAlertSharp, /*IoBarChartOutline, IoBugOutline*/ IoCheckmark, IoCopyOutline, IoFolderOutline, /*IoSparkles*/ /*IoTerminal,*/ IoThumbsDownSharp, IoThumbsUpSharp, /*IoInformation*/ } from "react-icons/io5";
 import { shortPath } from "./utils";
 import { providerFetch as platformFetch } from "./providerConnection";
-
+import { IoStop } from "react-icons/io5";
 const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
 import { invoke, listen, isNativeRuntime, saveDialog, openDialog } from "./native";
 
@@ -1074,6 +1074,20 @@ export default function App() {
     }
   };
 
+  /** Set when enabling a local model succeeds; the settings dialog closes and
+   *  we hand keyboard focus back to the chat composer so typing just works. */
+  const focusComposerAfterSettingsRef = useRef(false);
+  useEffect(() => {
+    if (settingsOpen || !focusComposerAfterSettingsRef.current) return;
+    focusComposerAfterSettingsRef.current = false;
+    const id = window.setTimeout(() => {
+      document
+        .querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')
+        ?.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [settingsOpen]);
+
   const handleSelectLocalModel = async (selection: LocalModelSelection): Promise<string | null> => {
     let provider: AISettings["provider"];
     let model: string;
@@ -1111,6 +1125,9 @@ export default function App() {
         prev.map((s) => (s.id === activeSessionId ? { ...s, settings: next } : s))
       );
     }
+
+    // SettingsPanel closes itself after this resolves — focus the composer.
+    focusComposerAfterSettingsRef.current = true;
 
     return null;
   };
@@ -1506,11 +1523,31 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
               : { type: "object", properties: {}, required: [] },
         }))
       : undefined;
-    const body = s.buildBody(effectiveSettings, history, {
-      enableTools: agentic,
-      additionalTools,
-      maxOutputTokens: effortTokensRef.current,
-    });
+    // Screenshots are large. Keep only the newest one in the request context;
+    // older screenshots stay in the transcript for the activity UI but would
+    // multiply token cost if every round replayed them.
+    let keepImageIndex = -1;
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (history[i].images?.length) {
+        keepImageIndex = i;
+        break;
+      }
+    }
+    const historyForModel =
+      keepImageIndex === -1
+        ? history
+        : history.map((m, i) =>
+            m.images?.length && i !== keepImageIndex
+              ? { ...m, images: undefined }
+              : m
+          );
+    const buildBody = (h: Message[]) =>
+      s.buildBody(effectiveSettings, h, {
+        enableTools: agentic,
+        additionalTools,
+        maxOutputTokens: effortTokensRef.current,
+      });
+    let body = buildBody(historyForModel);
 
     // Token budget guard — pause the run before spending when a configured
     // limit (Settings → Dashboard) would be exceeded by this request.
@@ -1540,6 +1577,34 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
     }
 
     if (signal.aborted) throw new Error("__ABORTED__");
+
+    // Text-only models often answer a screenshot with a 400. Retry once with
+    // the images stripped instead of failing the whole turn; the tool output
+    // still names the saved file so the model can keep working.
+    if (
+      !res.ok &&
+      (res.status === 400 || res.status === 415 || res.status === 422) &&
+      keepImageIndex !== -1
+    ) {
+      const imageError = await res.clone().text().catch(() => "");
+      if (/image|vision|multimodal|media|unsupported.*(content|type)/i.test(imageError)) {
+        try {
+          body = buildBody(
+            history.map((m) =>
+              m.images?.length ? { ...m, images: undefined } : m
+            )
+          );
+          res = await platformFetch(endpoint, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+            signal,
+          });
+        } catch {
+          /* fall through to the normal error below */
+        }
+      }
+    }
 
     if (!res.ok) {
       let detail: string = `HTTP ${res.status} ${res.statusText}`;
@@ -2215,7 +2280,10 @@ MCP call rules:
         const patchActivity = (id: string, patch: Partial<AgenticActivityType>) =>
           setActivities((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
 
-        const resultsByKey = new Map<string, { ok: boolean; output: string; data?: unknown }>();
+        const resultsByKey = new Map<
+          string,
+          { ok: boolean; output: string; data?: unknown; images?: string[] }
+        >();
 
         const isAllowedByToolAllowance = (name: string): boolean => {
           if (toolAllowance === "all") return true;
@@ -2245,7 +2313,9 @@ MCP call rules:
           })() ??
           homeRoot;
 
-        const runToolCall = async (call: ToolCall): Promise<{ ok: boolean; output: string; data?: unknown }> => {
+        const runToolCall = async (
+          call: ToolCall
+        ): Promise<{ ok: boolean; output: string; data?: unknown; images?: string[] }> => {
           // A tool benched for repeated failures is short-circuited: the
           // model is told to move on instead of hammering it.
           if (bannedTools.has(call.name)) {
@@ -2310,7 +2380,12 @@ MCP call rules:
           };
           try {
             const result = await executeTool(call.name, args, effRoot, editor);
-            return { ok: result.ok, output: truncateToolOutput(result.output), data: result.data };
+            return {
+              ok: result.ok,
+              output: truncateToolOutput(result.output),
+              data: result.data,
+              images: result.images,
+            };
           } catch (e) {
             return {
               ok: false,
@@ -2326,6 +2401,9 @@ MCP call rules:
         const isMcpName = (n: string) => n.startsWith("mcp_");
         const readOnly = allowedCalls.filter(({ call }) => {
           if (isDestructive(call.name)) return false;
+          // Desktop-control steps are ordered (move → click → screenshot),
+          // so never run them in parallel with each other.
+          if (call.name.startsWith("computer_")) return false;
           if (!isMcpName(call.name)) return true;
           return mcpTools.get(call.name)?.readOnly === true;
         });
@@ -2355,11 +2433,66 @@ MCP call rules:
           );
         }
 
+        // --- Desktop control (strict call order). Screenshots must see the
+        // result of the move/click that preceded them, so computer_* tools run
+        // one at a time in the order the model emitted them. Mutations ask for
+        // approval; reads (info/screenshot/move) run straight through. ---
+        const computerCalls = allowedCalls.filter(({ call }) =>
+          call.name.startsWith("computer_")
+        );
+        for (const { call, key } of computerCalls) {
+          const id = activityIds.get(key);
+          if (!id) continue;
+          let approved =
+            !isDestructive(call.name) || settings.autoApproveTools === true;
+          if (!approved) {
+            setPendingApproval({
+              id,
+              tool: call.name,
+              args: call.arguments,
+              status: "pending",
+              messageIndex: responseMessageIndex,
+            });
+            approved = await requestApproval(id);
+            setPendingApproval(null);
+          }
+          if (!approved) {
+            patchActivity(id, { status: "denied" });
+            resultsByKey.set(key, {
+              ok: false,
+              output:
+                "User denied approval for this operation. Do not retry it; explain and propose alternatives.",
+            });
+            continue;
+          }
+          const startedAt = Date.now();
+          patchActivity(id, { status: "running", startedAt });
+          const result = await runToolCall(call);
+          resultsByKey.set(key, result);
+          if (result.ok) ranTools++;
+          patchActivity(
+            id,
+            result.ok
+              ? {
+                  status: "done",
+                  output: result.output.slice(0, 4000),
+                  data: result.data,
+                  durationMs: Date.now() - startedAt,
+                }
+              : {
+                  status: "error",
+                  error: result.output.slice(0, 2000),
+                  durationMs: Date.now() - startedAt,
+                }
+          );
+        }
+
         // --- Mutating batch (sequential, each behind user approval). ---
         const mutating = allowedCalls.filter(
           ({ call }) =>
-            isDestructive(call.name) ||
-            (isMcpName(call.name) && mcpTools.get(call.name)?.readOnly !== true)
+            !call.name.startsWith("computer_") &&
+            (isDestructive(call.name) ||
+              (isMcpName(call.name) && mcpTools.get(call.name)?.readOnly !== true))
         );
         /** Tools whose result can be shown as a line diff in the activity feed. */
         const FILE_MUTATORS = new Set(["write_file", "append_file", "replace_in_file"]);
@@ -2413,6 +2546,7 @@ MCP call rules:
               ? {
                   status: "done",
                   output: result.output.slice(0, 4000),
+                  data: result.data,
                   durationMs: Date.now() - startedAt,
                 }
               : {
@@ -2500,17 +2634,21 @@ MCP call rules:
         // Route results back in the original call order.
         const nativeResults: Message[] = [];
         const resultBlocks: string[] = [];
+        const resultImages: string[] = [];
         for (const { call, native, key } of calls) {
           const result = resultsByKey.get(key);
           if (!result) continue;
           // Truncate large outputs before they enter the model's context.
           const output = truncateToolOutput(result.output);
+          const images = result.images?.length ? result.images : undefined;
+          if (images) resultImages.push(...images);
           if (native) {
             nativeResults.push({
               role: "tool",
               content: output,
               toolCallId: call.id,
               toolName: call.name,
+              ...(images ? { images } : {}),
             });
           } else {
             resultBlocks.push(formatToolResult({ ...result, output }));
@@ -2522,7 +2660,11 @@ MCP call rules:
           agentHistory.push(...nativeResults);
         }
         if (resultBlocks.length > 0) {
-          agentHistory.push({ role: "user", content: resultBlocks.join(NL + NL) });
+          agentHistory.push({
+            role: "user",
+            content: resultBlocks.join(NL + NL),
+            ...(resultImages.length ? { images: resultImages } : {}),
+          });
         }
       }
 
@@ -2955,7 +3097,7 @@ const handleAnimationComplete = () => {
                           index === messages.length - 1 &&
                           msg.content.trim().length === 0 ? (
                           <div className="py-1.5 text-[var(--text-muted)]">
-                            <ThinkingIndicator label={t("app.thinking")} />
+                            <ThinkingIndicator />
                             <AgenticActivity
                               items={activities.filter((item) => item.messageIndex === index)}
                               pending={pendingApproval?.messageIndex === index ? pendingApproval : null}
@@ -3017,7 +3159,7 @@ const handleAnimationComplete = () => {
                   {activeEditorPath ? (
                     <span
                       title={t("agent.activeFileContext")}
-                      className="inline-flex items-center gap-1.5 rounded  border-(--border) bg-black px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                      className="inline-flex items-center gap-1.5 rounded bg-black px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
                     >
                       <span className="h-1 w-1 rounded-full bg-(--text-muted)" />
                       {activeEditorPath.split(/[\\/]/).pop()}
@@ -3028,15 +3170,15 @@ const handleAnimationComplete = () => {
                     </span>
                   )}
                   <label
-                    className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded border border-(--border) bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                    className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
                     title={t("app.toolAllowanceTitle")}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full  bg-black ${
                         settings.toolAllowance === "none"
-                          ? "bg-red-500"
+                          ? "bg-red-800"
                           : settings.toolAllowance === "read-only"
-                            ? "bg-amber-500"
+                            ? "bg-transparent"
                             : "bg-emerald-500"
                       }`}
                     />

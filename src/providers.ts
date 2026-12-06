@@ -183,6 +183,44 @@ function toolArgsJson(tc: NativeToolCall): string {
   return JSON.stringify(tc.arguments ?? {});
 }
 
+/** Split a `data:<mime>;base64,<payload>` URL. */
+function dataUrlParts(url: string): { mime: string; data: string } | null {
+  const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(url);
+  return match ? { mime: match[1], data: match[2] } : null;
+}
+
+function openAiImageParts(images: string[]): object[] {
+  return images.map((url) => ({ type: "image_url", image_url: { url } }));
+}
+
+function anthropicImageBlocks(images: string[]): object[] {
+  return images.flatMap((url) => {
+    const parts = dataUrlParts(url);
+    if (!parts) return [];
+    return [
+      {
+        type: "image",
+        source: { type: "base64", media_type: parts.mime, data: parts.data },
+      },
+    ];
+  });
+}
+
+function geminiInlineParts(images: string[]): object[] {
+  return images.flatMap((url) => {
+    const parts = dataUrlParts(url);
+    if (!parts) return [];
+    return [{ inlineData: { mimeType: parts.mime, data: parts.data } }];
+  });
+}
+
+function ollamaImageData(images: string[]): string[] {
+  return images.flatMap((url) => {
+    const parts = dataUrlParts(url);
+    return parts ? [parts.data] : [];
+  });
+}
+
 /**
  * Ollama-specific history mapper. Ollama's /api/chat differs from OpenAI in
  * two ways that cause hard 400s if we reuse the OpenAI shapes:
@@ -193,10 +231,12 @@ function toOllamaMessages(history: Message[]): object[] {
   const out: object[] = [];
   for (const m of history) {
     if (m.role === "tool") {
-      out.push({
+      const message: Record<string, unknown> = {
         role: "user",
         content: `<tool_result${m.toolName ? ` for ${m.toolName}` : ""}>\n${m.content}\n</tool_result>`,
-      });
+      };
+      if (m.images?.length) message.images = ollamaImageData(m.images);
+      out.push(message);
       continue;
     }
     if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
@@ -207,6 +247,10 @@ function toOllamaMessages(history: Message[]): object[] {
           function: { name: tc.name, arguments: tc.arguments ?? {} },
         })),
       });
+      continue;
+    }
+    if (m.images?.length) {
+      out.push({ role: m.role, content: m.content, images: ollamaImageData(m.images) });
       continue;
     }
     out.push({ role: m.role, content: m.content });
@@ -223,6 +267,17 @@ function toOpenAiMessages(history: Message[]): object[] {
         tool_call_id: m.toolCallId ?? m.toolName ?? "tool",
         content: m.content,
       });
+      if (m.images?.length) {
+        // OpenAI tool messages cannot carry images, so the screenshot follows
+        // as a user turn. The model sees the text result first, then the image.
+        out.push({
+          role: "user",
+          content: [
+            { type: "text", text: `Image from ${m.toolName ?? "tool"}:` },
+            ...openAiImageParts(m.images),
+          ],
+        });
+      }
       continue;
     }
     if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
@@ -234,6 +289,13 @@ function toOpenAiMessages(history: Message[]): object[] {
           type: "function",
           function: { name: tc.name, arguments: toolArgsJson(tc) },
         })),
+      });
+      continue;
+    }
+    if (m.images?.length) {
+      out.push({
+        role: m.role,
+        content: [{ type: "text", text: m.content }, ...openAiImageParts(m.images)],
       });
       continue;
     }
@@ -258,16 +320,25 @@ function toAnthropicMessages(history: Message[]): object[] {
       while (i + 1 < history.length && history[i + 1].role === "tool") {
         i++;
         const t = history[i];
+        const blocks: object[] = [{ type: "text", text: t.content }];
+        if (t.images?.length) blocks.push(...anthropicImageBlocks(t.images));
         results.push({
           type: "tool_result",
           tool_use_id: t.toolCallId ?? t.toolName,
-          content: t.content,
+          content: blocks,
         });
       }
       if (results.length) out.push({ role: "user", content: results });
       continue;
     }
     if (m.role === "system") continue;
+    if (m.images?.length) {
+      out.push({
+        role: m.role,
+        content: [{ type: "text", text: m.content }, ...anthropicImageBlocks(m.images)],
+      });
+      continue;
+    }
     out.push({ role: m.role, content: m.content });
   }
   return out;
@@ -312,6 +383,7 @@ function toGeminiContents(history: Message[], forceTextTools = false): object[] 
               text.length > 4000 ? `${text.slice(0, 4000)}…` : text
             }`,
           });
+          if (t.images?.length) resultParts.push(...geminiInlineParts(t.images));
         }
         if (resultParts.length) out.push({ role: "user", parts: resultParts });
         continue;
@@ -341,13 +413,18 @@ function toGeminiContents(history: Message[], forceTextTools = false): object[] 
             response: { result: t.content },
           },
         });
+        if (t.images?.length) parts.push(...geminiInlineParts(t.images));
       }
       if (parts.length) out.push({ role: "user", parts });
       continue;
     }
+    const parts: object[] = [{ text: m.content }];
+    if (m.role !== "assistant" && m.images?.length) {
+      parts.push(...geminiInlineParts(m.images));
+    }
     out.push({
       role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
+      parts,
     });
   }
   return out;

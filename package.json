@@ -117,6 +117,7 @@
     ],
     "files": [
       "electron/*.cjs",
+      "electron/*.py",
       "electron/freellmapi-runtime/**",
       "electron/freecad-runtime/**",
       "dist/**",

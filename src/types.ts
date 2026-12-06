@@ -45,6 +45,10 @@ export interface Message {
   /** Tool-result correlation id when role is `tool`. */
   toolCallId?: string;
   toolName?: string;
+  /** Data-URL images (usually screenshots) attached to this message. They are
+   *  transient: persisted chats drop them so a long computer-use session does
+   *  not balloon the session store. */
+  images?: string[];
 }
 
 export interface ChatSession {

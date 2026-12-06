@@ -259,10 +259,10 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
     if (message) {
       setError(message);
     } else {
+      // The parent closes this browser (and the settings panel) on success.
       flashSuccess(t("localModels.nowServing", { name: model.displayName }));
       await refresh();
     }
-    alert("Local models can take longer to respond")
   };
 
   const handleStopServer = async () => {

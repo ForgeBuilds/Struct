@@ -41,7 +41,7 @@ export default function PreviewShell({ previews }: PreviewShellProps) {
           <button
             type="button"
             onClick={() => choose(null)}
-            className="rounded px-2 py-1 text-[var(--text-muted)] transition hover:bg-[var(--fill-2)] hover:text-[var(--text-primary)]"
+            className="shrink-0 whitespace-nowrap rounded px-2 py-1 text-[var(--text-muted)] transition hover:bg-[var(--fill-2)] hover:text-[var(--text-primary)]"
           >
             ← All previews
           </button>

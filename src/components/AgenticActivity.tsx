@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import type { AgenticActivity as AgenticActivityType, FsEntry, WebSearchResult } from "../agentic";
 import { TOOL_LABELS } from "../agentic";
-import { IoAlertCircleOutline, IoCheckmarkOutline, IoChevronForward } from "react-icons/io5";
+import { IoAlertCircleOutline, IoCheckmarkOutline, IoChevronForward, IoFolder } from "react-icons/io5";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { IconSvgElement } from "@hugeicons/react";
 import {
@@ -38,6 +38,7 @@ function duration(ms: number | undefined): string {
 }
 
 function toolIcon(tool: string): IconSvgElement {
+  if (/^computer_/.test(tool)) return CommandLineIcon;
   if (/web_search|web_fetch|http_request|gmail|spotify/i.test(tool)) return GlobeIcon;
   if (/run_command|terminal|shell|process/i.test(tool)) return CommandLineIcon;
   if (/git_commit|git_status|git_diff/i.test(tool)) return CodeIcon;
@@ -55,7 +56,12 @@ function ToolIcon({ tool }: { tool: string }) {
 }
 
 function toolArgument(item: AgenticActivityType): string {
-  const preferred = ["command", "path", "new_path", "query", "pattern", "url"];
+  if (/^computer_(move|click|scroll)$/.test(item.tool)) {
+    const x = item.args.x;
+    const y = item.args.y;
+    if (typeof x === "number" && typeof y === "number") return `(${x}, ${y})`;
+  }
+  const preferred = ["command", "path", "new_path", "query", "pattern", "url", "app", "key", "text"];
   for (const key of preferred) {
     const value = item.args[key];
     if (typeof value === "string" && value.trim()) return value.trim();
@@ -95,8 +101,8 @@ function Chevron({ open }: { open: boolean }) {
 function WebSearchResults({ results }: { results: WebSearchResult[] }) {
   const isHttp = (u: string) => /^https?:\/\//i.test(u);
   return (
-    <div className="mx-3 mb-2 overflow-hidden rounded border border-(--border) bg-(--fill-1)">
-      <ol className="divide-y divide-(--border)">
+    <div className="mx-3 mb-2 overflow-hidden rounded bg-(--fill-0)">
+      <ol className="">
         {results.map((r, i) => (
           <li key={i} className="px-2.5 py-1.5">
             <div className="flex items-baseline gap-1.5">
@@ -154,7 +160,7 @@ function StructuredOutput({ item }: { item: AgenticActivityType }) {
               <tr key={i} className="border-t border-(--border) hover:bg-(--fill-2)">
                 <td className="px-2 py-1 text-[var(--text-primary)]">
                   <span className={e.is_dir ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}>
-                    {e.is_dir ? "📁 " : "📄 "}{e.name}
+                    {e.is_dir ? <IoFolder/> : "📄 "}{e.name}
                   </span>
                 </td>
                 <td className="px-2 py-1 text-right text-[var(--text-faint)]">
@@ -170,6 +176,40 @@ function StructuredOutput({ item }: { item: AgenticActivityType }) {
 
   if (item.tool === "web_search" && Array.isArray(item.data) && item.data.length > 0) {
     return <WebSearchResults results={item.data as WebSearchResult[]} />;
+  }
+
+  if (item.tool === "computer_screenshot" && item.data && typeof item.data === "object") {
+    const shot = (
+      item.data as {
+        screenshot?: {
+          thumbUrl?: string;
+          path?: string;
+          width?: number;
+          height?: number;
+          pointer?: { x: number; y: number };
+        };
+      }
+    ).screenshot;
+    if (shot?.thumbUrl) {
+      return (
+        <div className="mx-3 mb-2 overflow-hidden rounded border border-(--border) bg-(--fill-1)">
+          <img
+            src={shot.thumbUrl}
+            alt="Desktop screenshot"
+            loading="lazy"
+            className="block w-full"
+          />
+          <div className="flex items-center gap-2 px-2 py-1 font-mono text-[9.5px] text-[var(--text-faint)]">
+            <span className="truncate">{shot.path}</span>
+            {shot.width && shot.height && (
+              <span className="ml-auto shrink-0">
+                {shot.width}×{shot.height}
+              </span>
+            )}
+          </div>
+        </div>
+      );
+    }
   }
 
   if (!item.output) return null;
