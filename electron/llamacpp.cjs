@@ -895,9 +895,17 @@ async function listLocalModels() {
  * exactly like any other provider.
  */
 async function startServer(modelId, options = {}) {
-  const status = runtimeStatus()
+  let status = runtimeStatus()
   if (!status.installed) {
-    throw new Error('The llama.cpp runtime is not installed yet.')
+    // Auto-install the managed llama.cpp runtime on first use so local
+    // models work out of the box on machines that never had it before.
+    // Users should not have to install the runtime themselves before they
+    // can run a local model.
+    await installRuntime(() => {})
+    status = runtimeStatus()
+    if (!status.installed) {
+      throw new Error('The llama.cpp runtime failed to install.')
+    }
   }
   const models = await listLocalModels()
   const model = models.find((m) => m.id === modelId)

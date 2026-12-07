@@ -537,9 +537,46 @@ function ollInstalled() {
     return true
   } catch { return false }
 }
+function ollBin() {
+  const candidates = [
+    join(app.getPath('userData'), 'bin', process.platform === 'win32' ? 'ollama.exe' : 'ollama'),
+    '/usr/local/bin/ollama',
+    '/opt/homebrew/bin/ollama',
+    '/usr/bin/ollama',
+  ]
+  for (const p of candidates) { try { if (existsSync(p)) return p } catch {} }
+  return 'ollama'
+}
+/* Auto-install the Ollama runtime binary into the app's user data dir when
+ * the user has never had Ollama on their machine. Local models then work out
+ * of the box without a manual install step. */
+async function installOllama(onProgress) {
+  const urls = {
+    linux: 'https://github.com/ollama/ollama/releases/latest/download/ollama-linux-amd64',
+    darwin: 'https://github.com/ollama/ollama/releases/latest/download/ollama-darwin-arm64',
+    win32: 'https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.exe',
+  }
+  const url = urls[process.platform]
+  if (!url) throw new Error('No Ollama build is available for this platform.')
+  const binDir = join(app.getPath('userData'), 'bin')
+  await mkdir(binDir, { recursive: true })
+  const dest = join(binDir, process.platform === 'win32' ? 'ollama.exe' : 'ollama')
+  const res = await fetch(url, { redirect: 'follow' })
+  if (!res.ok) throw new Error(`The download server returned ${res.status}.`)
+  const buf = Buffer.from(await res.arrayBuffer())
+  await writeFile(dest, buf)
+  try { chmodSync(dest, 0o755) } catch {}
+  onProgress?.({ phase: 'done', percent: 100 })
+  return { path: dest }
+}
 async function startOllama() {
   if (await ollAlive()) return { running: true, alreadyRunning: true, owned: false, adopted: false }
   try {
+    // Auto-install the Ollama runtime on first use so local models work out
+    // of the box on machines that never had Ollama before.
+    if (!(await ollInstalled())) {
+      await installOllama()
+    }
     ollamaChild = spawn(ollBin(), ['serve'], { stdio: 'ignore', windowsHide: true })
     ollamaChild.on('exit', () => { ollamaChild = null })
     if (ollamaChild.unref) ollamaChild.unref()
@@ -1503,6 +1540,7 @@ async function invokeB(cmd, a) {
     return null
   }
   if (cmd === 'check_ollama_installed') return ollInstalled()
+  if (cmd === 'install_ollama') return installOllama((p) => emitToRenderer('ollama:progress', p))
   if (cmd === 'check_ollama_running') return ollAlive()
   if (cmd === 'ollama_request') {
     // The preload bridge has no raw-chunk channel, so we buffer the Ollama

@@ -2,7 +2,7 @@
  * Author: madhusudhan
  * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
  */
-import { invoke } from "./native";
+import { invoke, listen } from "./native";
 
 export interface LocalModelInfo {
   name: string;
@@ -157,16 +157,46 @@ export async function getLocalModelStatus(): Promise<LocalModelStatus> {
   return { installed, running };
 }
 
+export const OLLAMA_PROGRESS_EVENT = "ollama:progress";
+
+/** Subscribe to runtime install/download progress. Returns an unsubscribe fn. */
+export function onOllamaProgress(
+  callback: (progress: { phase: string; percent: number; received?: number; total?: number }) => void,
+): Promise<() => void> {
+  return listen<{ phase: string; percent: number; received?: number; total?: number }>(
+    OLLAMA_PROGRESS_EVENT,
+    (event) => callback(event.payload),
+  );
+}
+
+/**
+ * Install the Ollama runtime if it is not on the machine yet. Local models
+ * then run out of the box — users should not have to install Ollama manually.
+ */
+export async function installOllama(): Promise<boolean> {
+  if (!inDesktop()) return false;
+  try {
+    return await invoke<boolean>("install_ollama");
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Make sure an Ollama server is reachable before a local model is used.
  *
  * This is the guard for the "switch model while the app is open" flow: it
  * reuses any server already on port 11434 (the app's own or an external one),
  * starts a fresh one if none is up, and returns `null` on success or a
- * human-readable error message on failure.
+ * human-readable error message on failure. When Ollama itself is missing it
+ * is auto-installed first, so local models just work out of the box.
  */
 export async function ensureOllamaReady(): Promise<string | null> {
   if (await checkOllamaRunning()) return null;
+  if (!(await checkOllamaInstalled())) {
+    const installed = await installOllama();
+    if (!installed) return "The Ollama runtime could not be installed.";
+  }
   try {
     const status = await startOllamaServer();
     if (status?.running) return null;
