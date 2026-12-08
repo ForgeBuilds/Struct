@@ -145,5 +145,5 @@ scripts/       Dev + packaging scripts (electron-dev, desktop-build, release not
 
 ## License
 
-Released under the [Struct Source-Available License 1.0](LICENSE). See the
+Released under the [MIT](LICENSE). See the
 [EULA](EULA.md) for end-user terms.
