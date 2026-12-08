@@ -145,5 +145,4 @@ scripts/       Dev + packaging scripts (electron-dev, desktop-build, release not
 
 ## License
 
-Released under the [MIT](LICENSE). See the
-[EULA](EULA.md) for end-user terms.
+Released under the [MIT](LICENSE). See the website for end-user terms.
