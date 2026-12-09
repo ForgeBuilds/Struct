@@ -1,6 +1,6 @@
 
 /* Struct - Electron main. Pure chat shell, native OS frame. */
-
+//mostly written by agents and @madhusudhan-rgb
 // ── Linux GPU/Wayland SIGSEGV workaround ────────────────────────────────────
 // This app is pure DOM (no WebGL), on Linux desktops/VMs without a
 // complete Wayland implementation, Electron 40's default Wayland Ozone backend
@@ -58,7 +58,7 @@ const freecad = require('./freecad.cjs')
 /* Generic desktop control: screenshots + absolute pointer/keyboard (Linux). */
 const computerUse = require('./computerUse.cjs')
 
-/* ── Spotify OAuth loopback (Authorization Code + PKCE) ─────────────────────
+/*Spotify OAuth loopback (Authorization Code + PKCE)
  * Spotify only accepts HTTPS or loopback redirect URIs, so the consent
  * screen's code lands on this tiny loopback server instead of the app's
  * agenticcoder:// deep link. The port is fixed so the user can register
@@ -1364,8 +1364,106 @@ async function mailImapCheck(a) {
   return { ok: true, email: user }
 }
 
+/**
+ * Transcribe one recorded clip through an OpenAI-compatible
+ * `/audio/transcriptions` endpoint. The renderer decodes the recording into a
+ * 16 kHz mono WAV, so the main process only has to forward the multipart
+ * request (native fetch avoids renderer CORS restrictions).
+ */
+async function transcribeAudio(a) {
+  const endpoint = String(a.endpoint || '')
+  if (!/^https?:\/\//i.test(endpoint)) {
+    throw new Error('Invalid transcription endpoint.')
+  }
+
+  let buffer
+  if (Buffer.isBuffer(a.audio)) buffer = a.audio
+  else if (a.audio instanceof Uint8Array) buffer = Buffer.from(a.audio)
+  else buffer = Buffer.from(String(a.audio || ''), 'base64')
+  if (!buffer.length) throw new Error('No audio was recorded.')
+  if (buffer.length > 25 * 1024 * 1024) {
+    throw new Error('That recording is too large (25 MB max).')
+  }
+
+  const form = new FormData()
+  form.append(
+    'file',
+    new Blob([buffer], { type: String(a.mimeType || 'audio/wav') }),
+    String(a.filename || 'dictation.wav'),
+  )
+  form.append('model', String(a.model || 'whisper-1'))
+  form.append('response_format', 'json')
+  if (a.language) form.append('language', String(a.language))
+
+  const headers = {}
+  for (const [key, value] of Object.entries(a.headers || {})) {
+    if (typeof value === 'string') headers[key] = value
+  }
+
+  let response
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(120000),
+    })
+  } catch (error) {
+    throw new Error(
+      `Could not reach the speech service at ${endpoint}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    )
+  }
+
+  const raw = await response.text()
+  if (!response.ok) {
+    let detail = raw
+    try {
+      const parsed = JSON.parse(raw)
+      detail = parsed?.error?.message || parsed?.message || raw
+    } catch {
+      /* keep the raw body */
+    }
+    throw new Error(`Transcription failed (${response.status}): ${String(detail).slice(0, 400)}`)
+  }
+
+  try {
+    const data = JSON.parse(raw)
+    return { text: typeof data.text === 'string' ? data.text.trim() : '' }
+  } catch {
+    return { text: raw.trim() }
+  }
+}
+
+/**
+ * Read the bundled FreeLLMAPI router's unified API key straight from its
+ * SQLite database. Used only as a fallback when the active provider has no
+ * speech-to-text endpoint. The router controls the same file, so this is a
+ * short, read-only open and never a write.
+ */
+function freellmapiUnifiedKey() {
+  try {
+    const { DatabaseSync } = require('node:sqlite')
+    const dbPath = join(app.getPath('userData'), 'freellmapi', 'freeapi.db')
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const row = db
+        .prepare("SELECT value FROM settings WHERE key = 'unified_api_key'")
+        .get()
+      return typeof row?.value === 'string' ? row.value : null
+    } finally {
+      db.close()
+    }
+  } catch {
+    return null
+  }
+}
+
 async function invoke(cmd, a) {
   a = a || {}
+  if (cmd === 'transcribe_audio') return transcribeAudio(a)
+  if (cmd === 'freellmapi_unified_key') return freellmapiUnifiedKey()
   if (cmd === 'browser_view_create') return createBrowserPreview(a)
   if (cmd === 'browser_view_bounds') return setBrowserPreviewBounds(a)
   if (cmd === 'browser_view_navigate') return browserPreviewView(a.id).webContents.loadURL(browserPreviewUrl(a.url))

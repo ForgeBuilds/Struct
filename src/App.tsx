@@ -69,6 +69,7 @@ import {
 import { useDeepLinkAuth } from "./lib/deepLink";
 import * as byok from "./lib/byok";
 import { isSupabaseConfigured } from "./lib/supabase";
+import { speechLanguage, transcriptionTarget } from "./speech";
 import {
   getProviderSpec,
   buildAuthHeaders,
@@ -186,6 +187,14 @@ const sendFeedback = (feedback: "good" | "bad" | "report") => {
   window.location.href =
     `mailto:madhusudhant207@gmail.com?subject=${subject}&body=${body}`;
 };
+
+/** Strip Electron's `Error invoking remote method …` wrapper so the composer
+ *  shows the actual reason from the main process. */
+function cleanNativeError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const match = raw.match(/Error invoking remote method '[^']+':\s*(?:Error:\s*)?([\s\S]*)$/);
+  return (match ? match[1] : raw).trim();
+}
 
 function sanitizeHistory(msgs: Message[]): Message[] {
   const out: Message[] = [];
@@ -1316,6 +1325,114 @@ export default function App() {
     // invalidated here — the partial output must still be committed.
     streamControllerRef.current?.abort();
     setIsLoading(false);
+  };
+
+  /**
+   * Transcribe a recorded clip with the active provider's speech endpoint.
+   * Falls back to the bundled FreeLLMAPI router when the active provider has
+   * no `/audio/transcriptions` endpoint (Ollama, llama.cpp, Anthropic, …).
+   */
+  const transcribeRecording = async (audio: Blob): Promise<string> => {
+    let key = settings.apiKey;
+    if (!key.trim() && isSupabaseConfigured) {
+      try {
+        key =
+          (await byok.resolveApiKey(
+            settings.provider,
+            true,
+            accountProfile?.byokEnabled ?? true,
+          )) || "";
+      } catch {
+        // Fall through: transcriptionTarget will simply have no auth header.
+      }
+    }
+
+    let target = transcriptionTarget({ ...settings, apiKey: key });
+    if (!target && window.neoDesktop) {
+      try {
+        await window.neoDesktop.invoke("freellmapi_start");
+        const routerKey = await invoke<string | null>("freellmapi_unified_key");
+        if (routerKey) {
+          target = transcriptionTarget({
+            ...settings,
+            provider: "freellmapi",
+            baseUrl: "http://127.0.0.1:3001/v1",
+            apiKey: routerKey,
+          });
+        }
+      } catch {
+        // Router not available — the error below explains what is supported.
+      }
+    }
+    if (!target) {
+      throw new Error(
+        "Dictation isn't available for this provider. Switch to OpenAI, Groq, Mistral, DeepInfra, Together, Fireworks, or SambaNova, or add a speech-capable key to the FreeLLMAPI router.",
+      );
+    }
+    if (target.endpoint.startsWith("http://127.0.0.1:3001")) {
+      await window.neoDesktop?.invoke("freellmapi_start");
+    }
+
+    if (!window.neoDesktop) {
+      throw new Error("Dictation needs the Struct desktop app.");
+    }
+    // Send the WAV as base64: it is guaranteed to survive the IPC bridge on
+    // every platform, while a typed array is not (older Electron builds).
+    const bytes = new Uint8Array(await audio.arrayBuffer());
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    const audioBase64 = btoa(binary);
+    try {
+      const result = await invoke<{ text: string }>("transcribe_audio", {
+        endpoint: target.endpoint,
+        model: target.model,
+        headers: target.headers,
+        audio: audioBase64,
+        mimeType: audio.type || "audio/wav",
+        filename: "dictation.wav",
+        language: speechLanguage(),
+      });
+      return result?.text ?? "";
+    } catch (error) {
+      const message = cleanNativeError(error);
+      console.error("[dictation] transcription failed", {
+        provider: settings.provider,
+        model: target.model,
+        endpoint: target.endpoint,
+        message,
+      });
+      if (/not implemented:\s*transcribe_audio/i.test(message)) {
+        throw new Error(
+          "Restart Struct to finish enabling dictation — the desktop process changed.",
+          { cause: error },
+        );
+      }
+      if (/outside Electron/i.test(message)) {
+        throw new Error("Dictation needs the Struct desktop app.", { cause: error });
+      }
+      if (/no_transcription_models/i.test(message)) {
+        throw new Error(
+          "No speech model is set up in the FreeLLMAPI router. Add an OpenAI or Groq key in its dashboard, or switch to a provider with speech-to-text.",
+          { cause: error },
+        );
+      }
+      if (/\((401|403)\)/.test(message)) {
+        throw new Error(
+          `The speech service rejected the request (${settings.provider}). Check the provider's API key in Settings.`,
+          { cause: error },
+        );
+      }
+      if (/\(404\)/.test(message)) {
+        throw new Error(
+          `This provider has no /audio/transcriptions endpoint (${settings.provider}). Switch to OpenAI, Groq, or Mistral.`,
+          { cause: error },
+        );
+      }
+      throw new Error(message || `Dictation failed (${settings.provider}).`, { cause: error });
+    }
   };
 
   const newChat = () => {
@@ -3524,6 +3641,7 @@ const handleAnimationComplete = () => {
                     })();
                   }}
                   onAttach={(kind) => (kind === "folder" ? pickFolder() : pickFiles())}
+                  onTranscribe={transcribeRecording}
                   onStop={stopChat}
                   placeholder={
                     settings.apiKey || !spec.needsAuth

@@ -30,22 +30,22 @@ function initials(name: string): string {
   return (words[0][0] + words[1][0]).toUpperCase();
 }
 
-/**
- * A brand tile for the model library: the real logo on a tinted square, or a
- * neutral initials tile for publishers Simple Icons does not cover.
- */
-export default function BrandMark({ brand, name, size = 34 }: BrandMarkProps) {
+
+export default function BrandMark({ brand, /*name*/ size = 30 }: BrandMarkProps) {
   const icon = brand ? BRAND_ICONS[brand] : undefined;
   const tileStyle = { width: size, height: size, borderRadius: Math.max(8, size * 0.28) };
+  // Kept for the icon-less fallback (currently hidden).
+  void initials;
 
   if (!icon) {
     return (
+      //doesnt have any use thats of importance
       <span
-        aria-hidden
-        className="grid shrink-0 place-items-center border border-(--border) bg-(--fill-2) font-semibold text-[var(--text-secondary)]"
-        style={{ ...tileStyle, fontSize: size * 0.34 }}
+        // aria-hidden
+        // className="grid shrink-0 place-items-center font-semibold text-[var(--text-secondary)]"
+        // style={{ ...tileStyle, fontSize: size * 0.34 }}
       >
-        {initials(name)}
+        {/* {initials(name)} */}
       </span>
     );
   }

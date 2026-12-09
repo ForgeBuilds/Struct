@@ -82,9 +82,12 @@ export interface AIComposerProps {
   onStop?: () => void;
   /** `kind` is "files" or "folder". Return the chosen paths to attach them. */
   onAttach?: (kind?: "files" | "folder") => AttachResult;
-  /** Optional host dictation. When omitted the composer uses the browser's
-   *  SpeechRecognition engine (and shows a short notice if unavailable). */
+  /** Optional host dictation. When omitted the composer records audio and
+   *  hands it to `onTranscribe`, or falls back to the browser's SpeechRecognition. */
   onDictate?: () => string | void | Promise<string | void>;
+  /** Record a clip and return its transcription. When provided, the mic uses
+   *  MediaRecorder and this callback instead of the browser speech engine. */
+  onTranscribe?: (audio: Blob) => Promise<string>;
   className?: string;
 }
 
@@ -139,6 +142,81 @@ function speechCtor(): SpeechRecognitionCtor | undefined {
     webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition;
+}
+
+/* ------------------------------------------------------------------ */
+/* Audio recording → 16 kHz mono WAV                                    */
+/* ------------------------------------------------------------------ */
+
+/** Hard cap so a forgotten mic can't upload an hour of audio. */
+const MAX_RECORD_MS = 2 * 60 * 1000;
+const WAV_SAMPLE_RATE = 16_000;
+
+/** First recording MIME type the platform supports. */
+function pickRecorderMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+    "audio/mp4",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+/** Encode mono float samples as a 16-bit PCM WAV blob. */
+function encodeWav(samples: Float32Array, sampleRate: number): Blob {
+  const bytesPerSample = 2;
+  const buffer = new ArrayBuffer(44 + samples.length * bytesPerSample);
+  const view = new DataView(buffer);
+  const write = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i += 1) {
+      view.setUint8(offset + i, value.charCodeAt(i));
+    }
+  };
+  write(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * bytesPerSample, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * bytesPerSample, true);
+  view.setUint16(32, bytesPerSample, true);
+  view.setUint16(34, 16, true);
+  write(36, "data");
+  view.setUint32(40, samples.length * bytesPerSample, true);
+  let offset = 44;
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    offset += 2;
+  }
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+/** Decode whatever MediaRecorder produced and resample it to 16 kHz mono WAV. */
+async function blobToWav(blob: Blob): Promise<Blob> {
+  const AudioCtor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtor) throw new Error("This build can't decode recorded audio.");
+  const context = new AudioCtor();
+  try {
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    const frames = Math.max(1, Math.ceil(decoded.duration * WAV_SAMPLE_RATE));
+    const offline = new OfflineAudioContext(1, frames, WAV_SAMPLE_RATE);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start(0);
+    const rendered = await offline.startRendering();
+    return encodeWav(rendered.getChannelData(0), WAV_SAMPLE_RATE);
+  } finally {
+    void context.close();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -214,6 +292,7 @@ export default function AIComposer({
   onStop,
   onAttach,
   onDictate,
+  onTranscribe,
   className = "",
 }: AIComposerProps) {
   const reduce = !!useReducedMotion();
@@ -250,6 +329,7 @@ export default function AIComposer({
   const [effortByModel, setEffortByModel] = useState<Record<string, string>>({});
 
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [pressed, setPressed] = useState(false);
@@ -281,6 +361,10 @@ export default function AIComposer({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechBaseRef = useRef("");
   const speechFinalRef = useRef("");
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const stopTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -307,12 +391,27 @@ export default function AIComposer({
     return () => window.clearInterval(id);
   }, [listening]);
 
-  /* Tear down speech recognition and the notice timer on unmount. */
+  /* Tear down recording, speech recognition and the notice timer on unmount. */
   useEffect(
     () => () => {
       recognitionRef.current?.abort();
       recognitionRef.current = null;
+      if (stopTimerRef.current !== null) window.clearTimeout(stopTimerRef.current);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      if (recorder) {
+        recorder.onstop = null;
+        if (recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {
+            // Already stopped.
+          }
+        }
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     },
     [],
   );
@@ -646,19 +745,115 @@ export default function AIComposer({
     }
   };
 
-  const toggleDictate = () => {
-    if (listening) {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-        recognitionRef.current = null;
-      } else {
-        dictation.current += 1;
+  /** Stop the live MediaRecorder, if any. */
+  const stopRecording = () => {
+    if (stopTimerRef.current !== null) {
+      window.clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+    recorderRef.current = null;
+    setListening(false);
+    if (recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        // Recorder already stopped.
       }
-      setListening(false);
+    }
+  };
+
+  /** Decode a finished recording and hand it to the host for transcription. */
+  const finishRecording = async (mimeType: string) => {
+    const stream = streamRef.current;
+    streamRef.current = null;
+    stream?.getTracks().forEach((track) => track.stop());
+    const chunks = chunksRef.current;
+    chunksRef.current = [];
+    if (!chunks.length) {
       setRecordingSeconds(0);
       return;
     }
+    setTranscribing(true);
+    try {
+      // MediaRecorder gives us Opus (usually WebM); speech APIs want PCM WAV.
+      const wav = await blobToWav(new Blob(chunks, { type: mimeType }));
+      const text = (await onTranscribe?.(wav))?.trim();
+      if (text) {
+        const base = speechBaseRef.current;
+        setDraft(base ? `${base} ${text}` : text);
+      } else {
+        flashNotice("I couldn't hear any speech in that recording.");
+      }
+    } catch (error) {
+      flashNotice(
+        error instanceof Error && error.message
+          ? error.message
+          : "Voice input failed — try again.",
+      );
+    } finally {
+      setTranscribing(false);
+      setRecordingSeconds(0);
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  /** Record with MediaRecorder (used whenever the host supplies `onTranscribe`). */
+  const startRecording = async () => {
+    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      flashNotice("Microphone recording isn't supported in this build.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+      streamRef.current = stream;
+      const mimeType = pickRecorderMime();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      chunksRef.current = [];
+      speechBaseRef.current = draft.trim();
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        void finishRecording(recorder.mimeType || mimeType || "audio/webm");
+      };
+      recorder.start(250);
+      recorderRef.current = recorder;
+      setRecordingSeconds(0);
+      setListening(true);
+      setVoiceNotice(null);
+      stopTimerRef.current = window.setTimeout(() => stopRecording(), MAX_RECORD_MS);
+      inputRef.current?.focus({ preventScroll: true });
+    } catch (error) {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      const name = (error as { name?: string } | null)?.name;
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        flashNotice("Microphone permission was blocked.");
+      } else if (name === "NotFoundError") {
+        flashNotice("No microphone was found.");
+      } else {
+        flashNotice("Could not start the microphone.");
+      }
+    }
+  };
+
+  const toggleDictate = () => {
+    if (transcribing) return;
+    if (listening) {
+      stopRecording();
+      return;
+    }
     setVoiceNotice(null);
+    if (onTranscribe) {
+      void startRecording();
+      return;
+    }
     if (onDictate) {
       const seq = ++dictation.current;
       setRecordingSeconds(0);
@@ -1197,15 +1392,29 @@ export default function AIComposer({
             <button
               type="button"
               onClick={toggleDictate}
+              disabled={transcribing}
               className={`aic-pill-control aic-record-btn ${
-                listening ? "expanded recording" : ""
+                listening ? "expanded recording" : transcribing ? "expanded transcribing" : ""
               }`}
-              aria-label={listening ? t("promptBar.stopDictation") : t("promptBar.dictate")}
+              aria-label={
+                transcribing
+                  ? "Transcribing"
+                  : listening
+                    ? t("promptBar.stopDictation")
+                    : t("promptBar.dictate")
+              }
               aria-pressed={listening}
-              title={listening ? t("promptBar.stopDictation") : t("promptBar.dictate")}
+              aria-busy={transcribing}
+              title={
+                transcribing
+                  ? "Transcribing…"
+                  : listening
+                    ? t("promptBar.stopDictation")
+                    : t("promptBar.dictate")
+              }
             >
               <span className="flex shrink-0 items-center justify-center" style={{ color: "currentColor" }}>
-                {listening ? (
+                {listening || transcribing ? (
                   <span className="flex h-3 items-center gap-[2.5px]">
                     <i className="aic-eq" />
                     <i className="aic-eq" />
@@ -1220,7 +1429,11 @@ export default function AIComposer({
                 )}
               </span>
               <span className="aic-record-label">
-                {listening ? formatSeconds(recordingSeconds) : "Record"}
+                {transcribing
+                  ? "Transcribing"
+                  : listening
+                    ? formatSeconds(recordingSeconds)
+                    : "Record"}
               </span>
             </button>
 
@@ -1482,7 +1695,7 @@ const STYLE = `
 
 .aic-record-btn:hover,
 .aic-record-btn.expanded {
-  width: 100px;
+  width: 108px;
   padding: 0 12px 0 9px;
 }
 
@@ -1492,14 +1705,21 @@ const STYLE = `
   color: var(--danger);
 }
 
+.aic-record-btn.transcribing {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent);
+  cursor: progress;
+}
+
 .aic-record-label {
   opacity: 0;
   transform: translateX(6px);
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 500;
   letter-spacing: -0.011em;
-  margin-left: 7px;
+  margin-left: 6px;
   transition:
     opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
@@ -1513,8 +1733,8 @@ const STYLE = `
 }
 
 .aic-submit-btn {
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: 9999px;
   background: var(--aic-submit-bg);
   border: 1px solid var(--aic-submit-border);
