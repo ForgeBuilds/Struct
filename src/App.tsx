@@ -12,6 +12,10 @@ import { useTranslation } from "./i18n";
 import ChatHistorySidebar from "../components/ChatHistorySidebar.tsx";
 import InfoPanel from "../components/InfoPanel";
 import BrandMark from "../components/BrandMark";
+import {
+  Component as ContextWindowVisualizer,
+  type TokenSegment,
+} from "./components/ui/interactive-llm-token-context-window-visualizer";
 import PrivacyPolicy from "../components/PrivacyPolicy.tsx";
 import CommandPalette from "../components/CommandPalette";
 //import StatusBar from "../components/StatusBar.tsx";
@@ -20,7 +24,7 @@ import Markdown from "./components/Markdown";
 //import BottomPanel, { type PanelTab } from "./components/BottomPanel";
 
 import "./editor.css";
-import type { AISettings, ChatSession, Message } from "./types";
+import type { AISettings, ChatSession, Message, MessageAttachment } from "./types";
 import { DEFAULT_SETTINGS } from "./types";
 import ThinkingIndicator from "../components/ThinkingIndicator";
 import BlurText from "../components/BlurText.tsx";
@@ -53,7 +57,7 @@ import {
 } from "./lib/updateCheck";
 import UpdateNotification from "../components/UpdateNotification";
 import QNA, { type QnaAnswer, type QnaQuestion } from "./utils/QNA";
-import PromptBar from "../components/PromptBar";
+import AIComposer from "./components/ui/ai-prompt-composer";
 import BrowserPreview from "./components/BrowserPreview";
 import { normalizeBrowserPreviewUrl, type BrowserPreviewTab } from "./browserPreview";
 import {
@@ -197,6 +201,12 @@ function sanitizeHistory(msgs: Message[]): Message[] {
     ) {
       last.content = `${last.content}
 ${m.content}`.trim();
+      if (m.context) {
+        last.context = last.context ? `${last.context}\n\n${m.context}` : m.context;
+      }
+      if (m.attachments?.length) {
+        last.attachments = [...(last.attachments ?? []), ...m.attachments];
+      }
     } else {
       out.push({ ...m });
     }
@@ -298,6 +308,23 @@ function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 }
 
+/** Rough input price per 1M tokens, by model family. Estimates only — powers
+ *  the context visualizer's cost readout, not billing. */
+function estimateInputPricePerMillion(model: string): number {
+  const m = model.toLowerCase();
+  if (/opus/.test(m)) return 15;
+  if (/gpt-4\.1|gpt-4o|gpt-4-turbo|o[134]/.test(m)) return 2.5;
+  if (/haiku/.test(m)) return 0.8;
+  if (/claude|sonnet/.test(m)) return 3;
+  if (/gemini|gemma/.test(m)) return 1.25;
+  if (/deepseek/.test(m)) return 0.27;
+  if (/grok/.test(m)) return 3;
+  if (/qwen/.test(m)) return 0.4;
+  if (/mistral|mixtral|codestral/.test(m)) return 0.5;
+  if (/llama|ollama|llamacpp|local/.test(m)) return 0;
+  return 3;
+}
+
 /** Small ghost icon-button used in the assistant message action row.
  *  Shows a transient checkmark after a click instead of any dialog. */
 function MessageAction({
@@ -355,6 +382,8 @@ export default function App() {
   const [infoPanelOpen, setInfoPanelOpen] = useState(false);
   const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  /** Context-window visualizer popover (click the Context pill to open). */
+  const [ctxPanelOpen, setCtxPanelOpen] = useState(false);
   const [Tab2Open, setTab2Open] = useState(false);
   const { t } = useTranslation();
   // In-app update notification banner (from GitHub releases check).
@@ -592,6 +621,34 @@ export default function App() {
   const ctxIsReal = ctxReported > 0;
   const ctxTokens = ctxIsReal ? ctxReported : estTokens;
   const ctxPct = Math.min(100, Math.round((ctxTokens / ctxLimit) * 100));
+
+  // Breakdown for the context visualizer: system prompt vs. conversation.
+  // When the provider reported exact prompt tokens we scale the char-based
+  // split so both segments add up to the real number.
+  const ctxSystemEst = Math.ceil((settings.systemPrompt.length + 800) / 4);
+  const ctxSplitScale = ctxIsReal && estTokens > 0 ? ctxTokens / estTokens : 1;
+  const ctxSystemTokens = Math.min(
+    ctxTokens,
+    Math.round(ctxSystemEst * ctxSplitScale),
+  );
+  const ctxHistoryTokens = Math.max(0, ctxTokens - ctxSystemTokens);
+  const ctxInputPrice = estimateInputPricePerMillion(settings.model);
+  const ctxSegments: TokenSegment[] = [
+    {
+      id: "system",
+      label: "System prompt",
+      tokens: ctxSystemTokens,
+      costPerMillion: ctxInputPrice,
+      colorClass: "bg-violet-500",
+    },
+    {
+      id: "history",
+      label: "Chat history",
+      tokens: ctxHistoryTokens,
+      costPerMillion: ctxInputPrice,
+      colorClass: "bg-emerald-500",
+    },
+  ];
 
   // --- PromptBar model menu: switch providers straight from the composer ---
   /** Rows for the PromptBar model menu — the active model first, then every
@@ -1098,6 +1155,16 @@ export default function App() {
     }, 0);
     return () => window.clearTimeout(id);
   }, [settingsOpen]);
+
+  // Close the context visualizer popover with Escape.
+  useEffect(() => {
+    if (!ctxPanelOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxPanelOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ctxPanelOpen]);
 
   const handleSelectLocalModel = async (selection: LocalModelSelection): Promise<string | null> => {
     let provider: AISettings["provider"];
@@ -1888,9 +1955,13 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
     };
   };
 
-  const sendMessage = async (overrideText?: string) => {
+  const sendMessage = async (
+    overrideText?: string,
+    hiddenContext = "",
+    attachments: MessageAttachment[] = [],
+  ) => {
     const trimmed = (overrideText ?? message).trim();
-    if (!trimmed || isLoading) return;
+    if ((!trimmed && attachments.length === 0) || isLoading) return;
 
     // --- Fail-fast validation BEFORE touching the in-flight stream. ---
     const s = getProviderSpec(settings);
@@ -1977,6 +2048,10 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
       {
         role: "user",
         content: trimmed,
+        // Kept out of the bubble, replayed to the provider on later turns.
+        context: hiddenContext || undefined,
+        // Rendered as file/folder chips instead of inlined text.
+        attachments: attachments.length ? attachments : undefined,
       },
     ]);
     setMessages((prev) => [
@@ -1991,10 +2066,16 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
       },
     ]);
 
-    // Provider conversation for this agentic run.
+    // Provider conversation for this agentic run. Attachment contents ride
+    // along as hidden context: the provider sees them, but the user bubble
+    // keeps only the prompt (+ a compact 📎 marker) instead of a wall of text.
+    const modelInput = hiddenContext ? `${trimmed}\n\n${hiddenContext}` : trimmed;
+    const historyWithContext = sanitizeHistory(messages).map((m) =>
+      m.context ? { ...m, content: `${m.content}\n\n${m.context}` } : m,
+    );
     const agentHistory: Message[] = [
-      ...sanitizeHistory(messages),
-      { role: "user", content: trimmed },
+      ...historyWithContext,
+      { role: "user", content: modelInput },
     ];
 
     const toolAllowance = settings.toolAllowance ?? "all";
@@ -3048,28 +3129,69 @@ const handleAnimationComplete = () => {
               {/* Context-window usage — lives with the chat (it used to be a
                   dropdown inside the top-menu provider pill) and ticks up live
                   while a reply streams. */}
-              <div className="ml-auto flex shrink-0 items-center gap-2 pl-4">
-                <span className="text-[10.5px] font-medium text-[var(--text-muted)]">Context</span>
-                <span
-                  className="tabular-nums text-[10px] text-[var(--text-secondary)]"
-                  title={
-                    ctxIsReal
-                      ? "Exact prompt tokens the provider reported for this conversation, vs. the model's context window"
-                      : "Estimated from message length — the exact count appears here once the provider reports usage for this chat"
-                  }
+              <div className="ml-auto flex shrink-0 items-center pl-4">
+                <button
+                  type="button"
+                  onClick={() => setCtxPanelOpen((v) => !v)}
+                  aria-expanded={ctxPanelOpen}
+                  aria-label="Show context window breakdown"
+                  title="Context window usage — click for the full breakdown"
+                  className="flex items-center gap-2 rounded-md px-1.5 py-0.5 transition-colors hover:bg-(--fill-1) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--accent)"
                 >
-                  {ctxIsReal ? "" : "~"}
-                  {formatTokens(ctxTokens)} / {formatTokens(ctxLimit)}
-                </span>
-                <div className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-(--fill-2)">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      ctxPct > 85 ? "bg-[var(--danger)]" : ctxPct > 60 ? "bg-[var(--warning)]" : "bg-(--accent)"
-                    }`}
-                    style={{ width: `${Math.max(3, ctxPct)}%` }}
-                  />
-                </div>
-                <span className="tabular-nums text-[10px] text-[var(--text-faint)]">{ctxPct}%</span>
+                  <span className="text-[10.5px] font-medium text-[var(--text-muted)]">Context</span>
+                  <span
+                    className="tabular-nums text-[10px] text-[var(--text-secondary)]"
+                    title={
+                      ctxIsReal
+                        ? "Exact prompt tokens the provider reported for this conversation, vs. the model's context window"
+                        : "Estimated from message length — the exact count appears here once the provider reports usage for this chat"
+                    }
+                  >
+                    {ctxIsReal ? "" : "~"}
+                    {formatTokens(ctxTokens)} / {formatTokens(ctxLimit)}
+                  </span>
+                  <div className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-(--fill-2)">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        ctxPct > 85 ? "bg-[var(--danger)]" : ctxPct > 60 ? "bg-[var(--warning)]" : "bg-(--accent)"
+                      }`}
+                      style={{ width: `${Math.max(3, ctxPct)}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums text-[10px] text-[var(--text-faint)]">{ctxPct}%</span>
+                </button>
+
+                {ctxPanelOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-[79] bg-black/30"
+                      aria-hidden="true"
+                      onClick={() => setCtxPanelOpen(false)}
+                    />
+                    <div
+                      className="fixed inset-0 z-[80] flex items-start justify-center p-4 pt-[10vh]"
+                      onClick={() => setCtxPanelOpen(false)}
+                    >
+                      <div
+                        className="w-[min(94vw,640px)]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <ContextWindowVisualizer
+                          modelName={`${settings.model || spec.label} · ${formatTokens(ctxLimit)}`}
+                          maxTokens={ctxLimit}
+                          segments={ctxSegments}
+                          title={ctxIsReal ? "Context window" : "Context window [Estimated]"}
+                          className="max-w-none"
+                        />
+                        <p className="mt-2 text-center text-[10.5px] text-[var(--text-muted)]">
+                          {ctxIsReal
+                            ? "Exact prompt tokens reported by the provider."
+                            : "Estimated from message length — exact numbers appear after the next reply."}
+                        </p>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -3197,8 +3319,64 @@ const handleAnimationComplete = () => {
                       <div key={index} className="msg-in">
                         {msg.role === "user" ? (
                           <div className="flex justify-end">
-                            <div className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-(--fill-2) px-4 py-2.5 text-[13px] leading-6 text-[var(--text-primary)]">
-                              {msg.content}
+                            <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                              {msg.attachments && msg.attachments.length > 0 && (
+                                <div className="flex flex-wrap justify-end gap-1.5">
+                                  {msg.attachments.map((file, fileIndex) => (
+                                    <span
+                                      key={`${file.path}-${fileIndex}`}
+                                      title={file.path}
+                                      className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-sm"
+                                    >
+                                      {file.kind === "folder" ? (
+                                        <svg
+                                          width="13"
+                                          height="13"
+                                          viewBox="0 0 16 16"
+                                          fill="none"
+                                          aria-hidden="true"
+                                          className="shrink-0 text-[var(--text-muted)]"
+                                        >
+                                          <path
+                                            d="M2.5 4.5C2.5 3.67 3.17 3 4 3H6.2L7.6 4.7H12C12.83 4.7 13.5 5.37 13.5 6.2V11.5C13.5 12.33 12.83 13 12 13H4C3.17 13 2.5 12.33 2.5 11.5V4.5Z"
+                                            stroke="currentColor"
+                                            strokeWidth="1.35"
+                                            strokeLinejoin="round"
+                                          />
+                                        </svg>
+                                      ) : (
+                                        <svg
+                                          width="13"
+                                          height="13"
+                                          viewBox="0 0 16 16"
+                                          fill="none"
+                                          aria-hidden="true"
+                                          className="shrink-0 text-[var(--text-muted)]"
+                                        >
+                                          <path
+                                            d="M9.5 2H4.5C3.67 2 3 2.67 3 3.5V12.5C3 13.33 3.67 14 4.5 14H11.5C12.33 14 13 13.33 13 12.5V5.5L9.5 2Z"
+                                            stroke="currentColor"
+                                            strokeWidth="1.4"
+                                            strokeLinejoin="round"
+                                          />
+                                          <path
+                                            d="M9.5 2V5.5H13"
+                                            stroke="currentColor"
+                                            strokeWidth="1.4"
+                                            strokeLinejoin="round"
+                                          />
+                                        </svg>
+                                      )}
+                                      <span className="truncate">{file.name}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {msg.content.trim().length > 0 && (
+                                <div className="whitespace-pre-wrap rounded-xl bg-(--fill-2) px-4 py-2.5 text-[13px] leading-6 text-[var(--text-primary)]">
+                                  {msg.content}
+                                </div>
+                              )}
                             </div>
                           </div>
                         ) : isLoading &&
@@ -3324,7 +3502,7 @@ const handleAnimationComplete = () => {
                     <span aria-hidden className="text-[9px] opacity-60">▼</span>
                   </label>
                 </div>
-                <PromptBar
+                <AIComposer
                   value={message}
                   onValueChange={setMessage}
                   onEffortChange={(effort) => {
@@ -3333,12 +3511,19 @@ const handleAnimationComplete = () => {
                   busy={isLoading}
                   onSend={(text, detail) => {
                     void (async () => {
+                      // Attachment contents are sent to the model as hidden
+                      // context; the chat bubble renders the files/folders as
+                      // chips, so a large file never turns the message into a
+                      // wall of text.
                       const ctx = await buildAttachmentContext(detail.attachments);
-                      const body = [expandCommand(text), ctx].filter(Boolean).join("\n\n");
-                      void sendMessage(body);
+                      void sendMessage(
+                        expandCommand(text.trim()),
+                        ctx,
+                        detail.attachmentItems,
+                      );
                     })();
                   }}
-                  onAttach={(key) => (key === "folder" ? pickFolder() : pickFiles())}
+                  onAttach={(kind) => (kind === "folder" ? pickFolder() : pickFiles())}
                   onStop={stopChat}
                   placeholder={
                     settings.apiKey || !spec.needsAuth

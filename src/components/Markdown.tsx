@@ -38,7 +38,7 @@ const components: Components = {
     if (!isBlock || isInline) {
       return (
         <code
-          className="rounded border border-(--border) bg-(--fill-2) px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--text-primary)]"
+          className="rounded bg-(--fill-1) px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--text-primary)]"
           {...props}
         >
           {children}
@@ -107,7 +107,7 @@ const components: Components = {
   li: ({ children }) => <li className="leading-6">{children}</li>,
   hr: () => <hr className="my-4 border-(--border)" />,
   blockquote: ({ children }) => (
-    <blockquote className="my-2.5 border-l border-(--border-strong) pl-3 text-[var(--text-secondary)]">
+    <blockquote className="my-2.5  pl-3 text-[var(--text-secondary)]">
       {children}
     </blockquote>
   ),
@@ -117,15 +117,15 @@ const components: Components = {
     </div>
   ),
   thead: ({ children }) => (
-    <thead className="border-b border-(--border-strong)">{children}</thead>
+    <thead className="">{children}</thead>
   ),
   th: ({ children }) => (
-    <th className="border-b border-(--border) px-2.5 py-1.5 text-left font-medium text-[var(--text-primary)]">
+    <th className="px-2.5 py-1.5 text-left font-medium text-[var(--text-primary)]">
       {children}
     </th>
   ),
   td: ({ children }) => (
-    <td className="border-b border-(--border) px-2.5 py-1.5 text-[var(--text-secondary)]">{children}</td>
+    <td className=" px-2.5 py-1.5 text-[var(--text-secondary)]">{children}</td>
   ),
   tr: ({ children }) => <tr>{children}</tr>,
   strong: ({ children }) => <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>,

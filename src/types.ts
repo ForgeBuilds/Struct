@@ -35,6 +35,16 @@ export interface NativeToolCall {
   thoughtSignature?: string;
 }
 
+/** A file or folder the user attached to a prompt. Displayed as a chip in the
+ *  chat bubble and read into hidden context for the model. */
+export interface MessageAttachment {
+  /** Absolute path, used to read the contents. */
+  path: string;
+  /** Display name (basename). */
+  name: string;
+  kind: "file" | "folder";
+}
+
 export interface Message {
   role: "user" | "assistant" | "system" | "tool";
   content: string;
@@ -55,6 +65,13 @@ export interface Message {
   provider?: ProviderId;
   /** Model id that generated this assistant message. */
   model?: string;
+  /** Hidden context for user messages (inlined attachment contents, folder
+   *  listings, …). Sent to the provider together with `content`, but never
+   *  rendered in the chat bubble — a large file must not turn the message into
+   *  a wall of text. */
+  context?: string;
+  /** Files/folders attached to a user message, shown as chips. */
+  attachments?: MessageAttachment[];
 }
 
 export interface ChatSession {
