@@ -10,7 +10,7 @@
  *  - wired to the host app's provider/model/effort/attachment APIs
  *  - shadcn-ish palette replaced with Struct's CSS variables so the composer
  *    follows every theme (dark, light, seasonal)
- *  - the sparkle particle canvas from `components/PromptBar.tsx` is kept: it
+ *  - the sparkle particle canvas from  the now deprecated`components/PromptBar.tsx` is kept: it
  *    fires at the highest effort level, exactly like the old bar.
  */
 
@@ -1484,9 +1484,8 @@ export default function AIComposer({
 const STYLE = `
 .aic-root {
   --aic-card: var(--bg-panel);
-  --aic-card-border: var(--border);
-  --aic-pill: var(--fill-1);
-  --aic-pill-hover: var(--fill-2);
+  --aic-pill: var(--fill-0);
+  --aic-pill-hover: var(--fill-1);
   --aic-pill-border: var(--border);
   --aic-pill-hover-border: var(--border-strong);
   --aic-ghost-hover: var(--fill-1);
@@ -1505,7 +1504,7 @@ const STYLE = `
   --aic-placeholder: var(--text-muted);
   --aic-icon: var(--text-primary);
   --aic-chevron: var(--text-muted);
-  --aic-submit-bg: var(--fill-1);
+  --aic-submit-bg: var(--fill-0);
   --aic-submit-border: var(--border);
   --aic-submit-ink: var(--text-muted);
   --aic-submit-ready-bg: var(--text-primary);
@@ -1761,9 +1760,9 @@ const STYLE = `
 }
 
 .aic-glass-popover {
-  background: var(--aic-popover);
-  border: 1px solid var(--aic-popover-border);
-  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.55);
+  border: 2px solid var(--aic-popover-border);
+  //box shadow not needed
+  // box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   transform-origin: bottom left;
