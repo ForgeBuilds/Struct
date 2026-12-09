@@ -49,6 +49,12 @@ export interface Message {
    *  transient: persisted chats drop them so a long computer-use session does
    *  not balloon the session store. */
   images?: string[];
+  /** Provider that generated this assistant message, captured when the request
+   *  started. Keeps each reply's agent logo stable even after the user switches
+   *  agents mid-chat. */
+  provider?: ProviderId;
+  /** Model id that generated this assistant message. */
+  model?: string;
 }
 
 export interface ChatSession {

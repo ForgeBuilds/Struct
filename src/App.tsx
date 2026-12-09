@@ -11,6 +11,7 @@ import { lazy, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useS
 import { useTranslation } from "./i18n";
 import ChatHistorySidebar from "../components/ChatHistorySidebar.tsx";
 import InfoPanel from "../components/InfoPanel";
+import BrandMark from "../components/BrandMark";
 import PrivacyPolicy from "../components/PrivacyPolicy.tsx";
 import CommandPalette from "../components/CommandPalette";
 //import StatusBar from "../components/StatusBar.tsx";
@@ -77,6 +78,7 @@ import {
   providerById,
 } from "./providers";
 import type { ProviderSpec } from "./providers";
+import { brandForAgent } from "./agentBrand";
 import type { ProviderId } from "./types";
 import AgenticActivity from "./components/AgenticActivity";
 import SeasonalEffects from "./components/seasonal/SeasonalEffects";
@@ -647,6 +649,8 @@ export default function App() {
   const onGlobalKey = useEffectEvent((e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
       e.preventDefault();
+      setInfoPanelOpen(false);
+      setPrivacyPolicyOpen(false);
       setSettingsSection("ai");
       setSettingsOpen(true);
     }
@@ -669,6 +673,8 @@ export default function App() {
     }
     if ((e.ctrlKey || e.metaKey) && e.key === ",") {
       e.preventDefault();
+      setInfoPanelOpen(false);
+      setPrivacyPolicyOpen(false);
       setSettingsSection(null);
       setSettingsOpen(true);
     }
@@ -1150,7 +1156,15 @@ export default function App() {
     setMessages((prev) => {
       if (prev.length === 0 || prev[prev.length - 1].role !== "assistant") {
         // No assistant bubble present — add one (e.g. non-stream fallback).
-        return [...prev, { role: "assistant", content }];
+        return [
+          ...prev,
+          {
+            role: "assistant",
+            content,
+            provider: settings.provider,
+            model: settings.model,
+          },
+        ];
       }
       const copy = [...prev];
       copy[copy.length - 1] = { ...copy[copy.length - 1], content };
@@ -1965,7 +1979,17 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
         content: trimmed,
       },
     ]);
-    setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: "assistant",
+        content: "",
+        // Snapshot the agent at send time so this reply keeps its own logo
+        // even if the user switches provider/model before or after it.
+        provider: settings.provider,
+        model: settings.model,
+      },
+    ]);
 
     // Provider conversation for this agentic run.
     const agentHistory: Message[] = [
@@ -2837,6 +2861,21 @@ const handleAnimationComplete = () => {
     uiSettings.seasonalThemeId,
   );
 
+  /** Real provider brand for the agent that is currently answering, so each
+   *  message/thinking row can show the matching logo (OpenAI, Claude, …). */
+  /** Per-message agent identity: prefers the snapshot stored on the message so
+   *  older replies keep their own logo, falling back to the chat's current
+   *  provider for messages saved before provider tracking existed. */
+  const messageProvider = (msg: Message): ProviderId =>
+    msg.provider ?? settings.provider;
+  const brandForMessage = (msg: Message) =>
+    brandForAgent(
+      messageProvider(msg),
+      msg.model ?? (msg.provider ? "" : settings.model),
+    );
+  const labelForMessage = (msg: Message) =>
+    providerById(messageProvider(msg)).label;
+
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 
@@ -2859,6 +2898,7 @@ const handleAnimationComplete = () => {
           />
         )}
         <Tab2 isOpen={Tab2Open} onClose={() => setTab2Open(false)} />
+        {settingsOpen && (
         <SettingsPanel
           open={settingsOpen}
           settings={uiSettings}
@@ -2874,6 +2914,7 @@ const handleAnimationComplete = () => {
           onAccountRefresh={() => void refreshAccount()}
           workspaceRoot={workspaceRoot}
         />
+        )}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <ChatHistorySidebar
             isOpen={historySidebarOpen}
@@ -2894,18 +2935,31 @@ const handleAnimationComplete = () => {
             onPinFile={togglePinFile}
             onAnalyzeProject={handleAnalyzeProject}
             onSaveSession={() => void handleSaveSession()}
-            onOpenInfoPanel={() => setInfoPanelOpen(true)}
+            onOpenInfoPanel={() => {
+              setSettingsOpen(false);
+              setInfoPanelOpen(true);
+            }}
             onOpenTab2={() => setTab2Open(true)}
             onOpenAiSettings={() => {
+              setInfoPanelOpen(false);
+              setPrivacyPolicyOpen(false);
               setSettingsSection("ai");
               setSettingsOpen(true);
             }}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => {
+              setInfoPanelOpen(false);
+              setPrivacyPolicyOpen(false);
+              setSettingsOpen(true);
+            }}
             onOpenPlugins={() => {
+              setInfoPanelOpen(false);
+              setPrivacyPolicyOpen(false);
               setSettingsSection("plugins");
               setSettingsOpen(true);
             }}
             onOpenAccount={() => {
+              setInfoPanelOpen(false);
+              setPrivacyPolicyOpen(false);
               setSettingsSection("account");
               setSettingsOpen(true);
             }}
@@ -3151,6 +3205,12 @@ const handleAnimationComplete = () => {
                           index === messages.length - 1 &&
                           msg.content.trim().length === 0 ? (
                           <div className="py-1.5 text-[var(--text-muted)]">
+                            <div className="mb-2 flex items-center gap-2">
+                              <BrandMark brand={brandForMessage(msg)} name={labelForMessage(msg)} size={22} />
+                              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                                {labelForMessage(msg)}
+                              </span>
+                            </div>
                             <ThinkingIndicator />
                             <AgenticActivity
                               items={activities.filter((item) => item.messageIndex === index)}
@@ -3160,12 +3220,22 @@ const handleAnimationComplete = () => {
                             />
                           </div>
                         ) : (
+                          
                           <div className="group/msg min-w-0">
+
+                            <div className="mb-2 flex items-center gap-2">
+                              <BrandMark brand={brandForMessage(msg)} name={labelForMessage(msg)} size={22} />
+                              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                                {labelForMessage(msg)}
+                              </span>
+                            </div>
                             <div className="text-[14px] leading-[1.75] text-[var(--text-primary)]">
                               <Markdown content={msg.content} />
+                              
                               {isLoading && index === messages.length - 1 && (
                                 <span className="stream-caret" aria-hidden />
                               )}
+                              
                             </div>
                             <AgenticActivity
                               items={activities.filter((item) => item.messageIndex === index)}
@@ -3319,6 +3389,8 @@ const handleAnimationComplete = () => {
               category: "Settings",
               shortcut: "Ctrl+B",
               action: () => {
+                setInfoPanelOpen(false);
+                setPrivacyPolicyOpen(false);
                 setSettingsSection("ai");
                 setSettingsOpen(true);
               },
@@ -3334,13 +3406,19 @@ const handleAnimationComplete = () => {
               id: "open-information",
               label: t("app.aboutContact"),
               category: "Help",
-              action: () => setInfoPanelOpen(true),
+              action: () => {
+                setSettingsOpen(false);
+                setInfoPanelOpen(true);
+              },
             },
             {
               id: "open-privacy",
               label: t("app.privacyPolicy"),
               category: "Help",
-              action: () => setPrivacyPolicyOpen(true),
+              action: () => {
+                setSettingsOpen(false);
+                setPrivacyPolicyOpen(true);
+              },
             },
             {
               id: "new-chat",
@@ -3375,7 +3453,11 @@ const handleAnimationComplete = () => {
               label: t("app.openSettings"),
               category: "Settings",
               shortcut: "Ctrl+,",
-              action: () => setSettingsOpen(true),
+              action: () => {
+                setInfoPanelOpen(false);
+                setPrivacyPolicyOpen(false);
+                setSettingsOpen(true);
+              },
             },
           ]}
         />

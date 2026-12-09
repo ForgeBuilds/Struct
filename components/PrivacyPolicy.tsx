@@ -13,7 +13,7 @@ export default function InfoPanel({ isOpen, onClose }: InfoPanelProps) {
 
   return (
     <div
-      className="dialog-backdrop fixed inset-0 z-40 flex items-center justify-center p-6 bg-black/50"
+      className="dialog-backdrop fixed inset-0 z-[100] flex items-center justify-center p-6 bg-black/50"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="w-full max-w-md rounded-lg border border-(--border-strong) bg-(--bg-panel) p-5">
