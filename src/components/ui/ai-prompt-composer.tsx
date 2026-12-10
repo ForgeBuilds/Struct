@@ -1511,8 +1511,8 @@ const STYLE = `
   --aic-submit-ready-ink: var(--bg-base);
   --aic-chip-bg: var(--fill-1);
   --aic-chip-border: var(--border);
-  --aic-spark: #91ff01;
-  --aic-shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.55);
+  --aic-spark: #25f00a;
+  --aic-shadow: 0 28px 40px -17px rgba(0, 0, 0, 1);
 }
 
 .aic-composer-card {

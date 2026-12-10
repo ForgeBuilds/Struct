@@ -317,6 +317,43 @@ select:focus-visible {
   animation: caret-blink 1s steps(1) infinite;
 }
 
+/* AI thinking/tool-call trace (21st.dev — @jahed ai-thinking-and-tool-calls):
+   rows fade-slide in with a stagger, and the running header label shimmers. */
+@keyframes agent-row-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes agent-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.agent-row-in {
+  animation: agent-row-in 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.agent-shimmer-text {
+  background-image: linear-gradient(
+    100deg,
+    var(--text-muted) 42%,
+    var(--text-primary) 50%,
+    var(--text-muted) 58%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: agent-shimmer 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-row-in,
+  .agent-shimmer-text {
+    animation: none;
+  }
+}
+
 /* Soft top fade used above scrollable content areas. */
 .fade-top {
   pointer-events: none;

@@ -26,7 +26,6 @@ import Markdown from "./components/Markdown";
 import "./editor.css";
 import type { AISettings, ChatSession, Message, MessageAttachment } from "./types";
 import { DEFAULT_SETTINGS } from "./types";
-import ThinkingIndicator from "../components/ThinkingIndicator";
 import BlurText from "../components/BlurText.tsx";
 import {
   loadSettings,
@@ -3490,7 +3489,7 @@ const handleAnimationComplete = () => {
                                 </div>
                               )}
                               {msg.content.trim().length > 0 && (
-                                <div className="whitespace-pre-wrap rounded-xl bg-(--fill-2) px-4 py-2.5 text-[13px] leading-6 text-[var(--text-primary)]">
+                                <div className="whitespace-pre-wrap text-balance rounded-2xl bg-(--fill-2) px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] shadow-xs">
                                   {msg.content}
                                 </div>
                               )}
@@ -3506,7 +3505,14 @@ const handleAnimationComplete = () => {
                                 {labelForMessage(msg)}
                               </span>
                             </div>
-                            <ThinkingIndicator />
+                            {activities.filter((item) => item.messageIndex === index).length === 0 &&
+                              pendingApproval?.messageIndex !== index && (
+                                <span className="flex h-[26px] items-center text-[12px] leading-[18px] text-[var(--text-muted)]">
+                                  <span className="agent-shimmer-text font-medium">
+                                    {t("app.thinking")}…
+                                  </span>
+                                </span>
+                              )}
                             <AgenticActivity
                               items={activities.filter((item) => item.messageIndex === index)}
                               pending={pendingApproval?.messageIndex === index ? pendingApproval : null}

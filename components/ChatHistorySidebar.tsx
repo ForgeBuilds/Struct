@@ -220,9 +220,11 @@ export default function ChatHistorySidebar({
   const railButton = "flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-(--fill-2) hover:text-[var(--text-primary)]";
   return (
     <>
-    <nav aria-label="Main navigation" className="z-30 flex w-14 shrink-0 flex-col items-center gap-2 bg-(--fill-0) py-3">
+    <nav aria-label="Main navigation" className="z-30 flex w-14 shrink-0 flex-col items-center gap-2 py-3">
       <button type="button" onClick={onNewChat} className={railButton} title={t("history.newChat")} aria-label={t("Chat history")}><IoAdd size={21}/></button>
-      <button type="button" onClick={onToggleHistory ?? onClose} className={`${railButton} ${isOpen ? "bg-(--fill-1) text-[var(--text-primary)]" : ""}`} title={t("history.chatHistory")} aria-label={t("history.chatHistory")} aria-expanded={isOpen}><IoSearch size={21}/></button>
+      <button type="button" onClick={onToggleHistory ?? onClose} className={`${railButton} ${isOpen ? "bg-(--fill-1) text-[var(--text-primary)]" : ""}`} aria-label={t("history.chatHistory")} aria-expanded={isOpen}>
+        <IoSearch size={21}/>
+        </button>
       <button type="button" onClick={onOpenWorkspace} className={railButton} title="Open folder" aria-label="Open folder"><IoFolderOpenOutline size={21}/></button>
       <button type="button" onClick={onOpenPlugins} className={railButton} title="Plugins" aria-label="Plugins"><LuLibraryBig size={22}/></button>
       <div className="mt-auto flex flex-col gap-2">
@@ -230,9 +232,9 @@ export default function ChatHistorySidebar({
         <button type="button" onClick={onOpenAccount} className={railButton} title="Account" aria-label="Account"><IoPersonCircleOutline size={25}/></button>
       </div>
     </nav>
-    {isOpen && <button aria-label={t("history.closeHistory")} onClick={onClose} className="absolute inset-y-0 left-14 z-30 bg-black/30 xl:hidden" style={{ right: 0 }} />}
+    {isOpen && <button onClick={onClose} className="absolute inset-y-0 left-14 z-30 bg-black/30 xl:hidden" style={{ right: 0 }} />}
     <aside
-      className={`glass-panel shrink-0 overflow-hidden border-r border-(--border) bg-[var(--bg-panel)] transition-[width] duration-150 ease-out ${
+      className={`glass-panel shrink-0 overflow-hidden transition-[width] duration-150 ease-out ${
         isOpen ? "w-[320px] max-xl:absolute max-xl:inset-y-0 max-xl:left-14 max-xl:z-40 max-xl:max-w-[calc(100vw-7rem)]" : "w-0"
       }`}
     >
@@ -250,7 +252,7 @@ export default function ChatHistorySidebar({
                 onMouseEnter={() => openMenu && setOpenMenu(menu.label)}
                 className={`rounded-[4px] px-1.5 py-[3px] text-[12px] transition-colors ${
                   openMenu === menu.label
-                    ? "bg-(--fill-2) text-[var(--text-primary)]"
+                    ? "bg-(--fill-1) text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -269,7 +271,7 @@ export default function ChatHistorySidebar({
             )} */}
 
             {openMenuDef && (
-              <div className="panel-in absolute left-1.5 top-full z-50 mt-1 w-60 overflow-hidden rounded-[5px] border border-(--border) bg-[var(--bg-elevated)] p-[3px]">
+              <div className="panel-in absolute left-1.5 top-full z-50 mt-1 w-60 overflow-hidden rounded-[5px] bg-(--fill-0) p-[3px]">
                 {openMenuDef.items.map((item, i) => (
                   <button
                     key={i}
