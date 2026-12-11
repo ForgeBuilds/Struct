@@ -12,16 +12,15 @@ import './themes/seasonal/fall/theme.css'
 import './themes/seasonal/thanksgiving/theme.css'
 import { ErrorProvider } from './errorContext'
 
-// Two windows share this renderer: the chat app and, opened from it, the IDE
-// window (?window=ide). The query flag only changes the layout, not the app.
+// Single-window chat app. Electron draws the native frame; the renderer is
+// only ever the chat interface.
 const App = lazy(() => import('./App.tsx'))
-const ideWindow = new URLSearchParams(window.location.search).get('window') === 'ide'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorProvider>
       <Suspense fallback={null}>
-        <App ide={ideWindow} />
+        <App />
       </Suspense>
     </ErrorProvider>
   </StrictMode>,
