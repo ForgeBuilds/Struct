@@ -148,6 +148,7 @@ if (process.env.NEO_DISABLE_HARDWARE_ACCELERATION === '1') {
 const APP_PROTOCOL = 'agenticcoder'
 let mainWindow
 let freeLLMAPIWindow
+let ideWindow
 const browserPreviewViews = new Map()
 let deepLinkReady = false
 const pendingDeepLinks = []
@@ -235,6 +236,38 @@ function createWindow() {
   })
   if (devUrl) mainWindow.loadURL(devUrl).catch((e) => console.error('[electron] load:', e))
   else mainWindow.loadFile(join(__dirname, '..', 'dist', 'index.html')).catch((e) => console.error('[electron] load file:', e))
+}
+
+/** Open (or focus) the IDE window: the same renderer with ?window=ide, which
+ *  lays out Monaco + panels on the left and the agent chat docked right. */
+function openIdeWindow() {
+  if (ideWindow && !ideWindow.isDestroyed()) {
+    if (ideWindow.isMinimized()) ideWindow.restore()
+    ideWindow.focus()
+    return true
+  }
+  ideWindow = new BrowserWindow({
+    width: 1440, height: 900, minWidth: 900, minHeight: 560, show: false,
+    frame: true, autoHideMenuBar: true, backgroundColor: '#1f1f1f', title: 'Struct IDE',
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  })
+  ideWindow.once('ready-to-show', () => { if (ideWindow) ideWindow.show() })
+  ideWindow.on('closed', () => { ideWindow = undefined })
+  ideWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternal(url).catch((e) => console.error('[electron] openExternal:', e))
+    return { action: 'deny' }
+  })
+  const devUrl = process.env.NEO_DEV_SERVER_URL
+  if (devUrl) {
+    const url = new URL(devUrl)
+    url.searchParams.set('window', 'ide')
+    ideWindow.loadURL(url.toString()).catch((e) => console.error('[electron] ide load:', e))
+  } else {
+    ideWindow
+      .loadFile(join(__dirname, '..', 'dist', 'index.html'), { query: { window: 'ide' } })
+      .catch((e) => console.error('[electron] ide load file:', e))
+  }
+  return true
 }
 async function openExternal(value) {
   if (typeof value !== 'string') throw new Error('External URL must be a string')
@@ -1481,6 +1514,7 @@ async function invoke(cmd, a) {
   if (cmd === 'browser_view_external') return openExternal(browserPreviewView(a.id).webContents.getURL())
   if (cmd === 'browser_view_close') return closeBrowserPreview(a)
   if (cmd === 'get_app_version') return app.getVersion()
+  if (cmd === 'open_ide_window') return openIdeWindow()
   if (cmd === 'home_dir') return homedir()
   if (cmd === 'http_fetch') return httpFetch(a)
   if (cmd === 'http_fetch_stream') return httpFetchStream(a)

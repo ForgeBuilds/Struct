@@ -176,7 +176,7 @@ export default function BrowserPreview({
 
   return (
     <section className="min-h-0 flex-1 flex-col overflow-hidden" style={{ display: visible ? "flex" : "none" }}>
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-(--border) px-2 pt-1.5">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto  px-2 pt-1.5">
         {tabs.map((tab) => (
           <div
             key={tab.id}
@@ -198,19 +198,12 @@ export default function BrowserPreview({
             >
               <IoClose />
             </button>
+          
           </div>
+          
         ))}
-        
-      </div>
-
-      <form onSubmit={openAddress} className="flex shrink-0 items-center gap-2 border-b border-(--border) px-3 py-2">
-        <button type="button" onClick={() => perform("browser_view_back")} disabled={!activeTab} title="Back" className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40">
-          <IoArrowBack />
-        </button>
-        <button type="button" onClick={() => perform("browser_view_forward")} disabled={!activeTab} title="Forward" className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40">
-          <IoArrowForward />
-        </button>
-        <button
+          <div> 
+              <button
           type="button"
           onClick={() => onOpenTab("http://localhost:3000")}
           title="New browser tab"
@@ -218,7 +211,26 @@ export default function BrowserPreview({
           className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40"
         >
          <IoAdd/>
+        </button></div>
+      </div>
+
+      <form onSubmit={openAddress} className="flex shrink-0 items-center gap-2 px-3 py-2">
+        <button type="button" onClick={() => perform("browser_view_back")} disabled={!activeTab} title="Back" className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40">
+          <IoArrowBack />
         </button>
+         {/* <button
+          type="button"
+          onClick={() => onOpenTab("http://localhost:3000")}
+          title="New browser tab"
+          aria-label="New browser tab"
+          className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40"
+        >
+         <IoAdd/>
+        </button> */}
+        <button type="button" onClick={() => perform("browser_view_forward")} disabled={!activeTab} title="Forward" className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40">
+          <IoArrowForward />
+        </button>
+       
         <button type="button" onClick={() => perform("browser_view_reload")} disabled={!activeTab} title="Reload" className="rounded p-1.5 text-[var(--text-muted)] hover:bg-(--fill-2) disabled:opacity-40">
           <IoRefresh />
         </button>

@@ -45,7 +45,7 @@ export default function ErrorTab({ isOpen, onClose, message }: ErrorTabProps) {
             </p>
           )}
         </div>
-
+      {/* too lazy to update the link since it redirects to the current one already*/}
         {/* Footer */}
         <div className="mt-5 flex items-center justify-end gap-2">
           <button

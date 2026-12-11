@@ -6,8 +6,8 @@
 // See LICENSE file in the project root for full license information.
 //cant guarantee that this codebase is free of bugs or security vulnerabilities. Use at your own risk. The author is not responsible for any damage or loss caused by the use of this codebase.
 //also cant assure you this will always stay opensource
-//       last modified : 9/24/26
-import { lazy, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
+//       last modified : 10/10/26
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useTranslation } from "./i18n";
 import ChatHistorySidebar from "../components/ChatHistorySidebar.tsx";
 import InfoPanel from "../components/InfoPanel";
@@ -131,11 +131,14 @@ import {
   type UiSettings,
 } from "./uiSettings";
 import { getActiveLanguage, setActiveLanguage } from "./i18n";
-import { IoAlertSharp, /*IoBarChartOutline, IoBugOutline*/ IoCheckmark, IoCopyOutline, IoFolderOutline, /*IoSparkles*/ /*IoTerminal,*/ IoThumbsDownSharp, IoThumbsUpSharp, /*IoInformation*/ } from "react-icons/io5";
+import { IoAlertSharp, /*IoBarChartOutline, IoBugOutline*/ IoCheckmark, IoCodeSlashOutline, IoCopyOutline, IoFolderOutline, /*IoSparkles*/ /*IoTerminal,*/ IoThumbsDownSharp, IoThumbsUpSharp, /*IoInformation*/ } from "react-icons/io5";
 import { shortPath } from "./utils";
 import { providerFetch as platformFetch } from "./providerConnection";
 // import { IoStop } from "react-icons/io5";
 const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
+// Monaco + the IDE chrome are code-split: the chat window never downloads them.
+const IdeWorkspace = lazy(() => import("./ide/IdeWorkspace"));
+const AgentDock = lazy(() => import("./ide/AgentDock"));
 import { invoke, listen, isNativeRuntime, saveDialog, openDialog } from "./native";
 
 type JsonDict = Record<string, unknown>;
@@ -370,7 +373,7 @@ function MessageAction({
   );
 }
 
-export default function App() {
+export default function App({ ide = false }: { ide?: boolean } = {}) {
  useEffect(() => {
   const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
   const lastDismissed = localStorage.getItem("rateUsTimestamp");
@@ -1616,6 +1619,70 @@ export default function App() {
   useLayoutEffect(() => {
     syncAllOpenTabsRef.current = syncAllOpenTabs;
   });
+
+  /** Monaco edits flow back here; the auto-save effect persists dirty tabs. */
+  const updateEditorTab = (path: string, content: string) => {
+    setEditorTabs((prev) =>
+      prev.map((tab) =>
+        tab.path === path
+          ? tab.content === content
+            ? tab
+            : { ...tab, content, dirty: true }
+          : tab,
+      ),
+    );
+  };
+
+  /** Close a tab and fall back to the neighbouring one when it was active. */
+  const closeEditorTab = (path: string) => {
+    const remaining = editorTabsRef.current.filter((tab) => tab.path !== path);
+    setEditorTabs(remaining);
+    if (activeEditorRef.current === path) {
+      setActiveEditorPath(remaining.length ? remaining[remaining.length - 1].path : null);
+    }
+  };
+
+  /** Close every editor tab (IDE File menu). */
+  const closeAllEditorTabs = () => {
+    setEditorTabs([]);
+    setActiveEditorPath(null);
+  };
+
+  /** Native file picker → open every chosen file. If a file lives outside the
+   *  open folder, the workspace switches to its folder so the explorer follows. */
+  const openFilesFromDialog = async () => {
+    const picked = await openDialog({ title: "Open File", multiple: true });
+    let root = workspaceRoot;
+    for (const path of picked) {
+      const under =
+        !!root && (path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`));
+      if (root && !under) {
+        root = path.replace(/[\\/][^\\/]*$/, "");
+        selectWorkspaceFolder(root);
+      }
+      await openFileInEditor(path);
+    }
+  };
+
+  /** IDE context menu → chat: paste the selection as a fenced snippet. */
+  const addSelectionToChat = (text: string, path: string | null, startLine: number) => {
+    const where = path ? `${shortPath(path)}${startLine ? `:${startLine}` : ""}` : "selection";
+    const snippet = `From ${where}:\n\`\`\`\n${text}\n\`\`\``;
+    setMessage((prev) => (prev.trim() ? `${prev}\n\n${snippet}` : snippet));
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')?.focus();
+    });
+  };
+
+  /** Open the IDE in its own Electron window (or a browser tab in the web preview). */
+  const openIdeWindow = async () => {
+    try {
+      if (window.neoDesktop) await invoke("open_ide_window");
+      else window.open(`${window.location.pathname}?window=ide`, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   /** Approve a pending destructive tool call. */
   const handleApproveTool = (id: string) => {
@@ -3073,12 +3140,209 @@ const handleAnimationComplete = () => {
   const labelForMessage = (msg: Message) =>
     providerById(messageProvider(msg)).label;
 
+  /** The one PromptBar: the main chat and the IDE agent dock render this same
+   *  element, so the model menu, attachments, mic, effort and tool allowance
+   *  can never drift between the two windows. */
+  /** File-context chip + tool allowance: shared by the main chat and the dock. */
+  const fileContextRow = (
+      <div className="mb-1.5 flex items-center gap-1.5 px-1">
+        {activeEditorPath ? (
+          <span
+            title={t("agent.activeFileContext")}
+            className="inline-flex items-center gap-1.5 rounded bg-black px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+          >
+            <span className="h-1 w-1 rounded-full bg-(--text-muted)" />
+            {activeEditorPath.split(/[\\/]/).pop()}
+          </span>
+        ) : (
+          <span className="text-[11px] text-[var(--text-faint)]">
+            {t("app.noFileAttached")}
+          </span>
+        )}
+        <label
+          className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+          title={t("app.toolAllowanceTitle")}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full  bg-black ${
+              settings.toolAllowance === "none"
+                ? "bg-red-800"
+                : settings.toolAllowance === "read-only"
+                  ? "bg-transparent"
+                  : "bg-emerald-500"
+            }`}
+          />
+          <select
+            aria-label={t("app.toolAllowance")}
+            className="max-w-[145px] cursor-pointer appearance-none bg-transparent outline-none"
+            value={settings.toolAllowance ?? "all"}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value === "all" || value === "read-only" || value === "none") {
+                handleSaveSettings({ ...settings, toolAllowance: value });
+              }
+            }}
+          >
+            <option value="all">{t("app.toolAll")}</option>
+            <option value="read-only">{t("app.toolReadOnly")}</option>
+            <option value="none">{t("app.toolNone")}</option>
+          </select>
+          <span aria-hidden className="text-[9px] opacity-60">▼</span>
+        </label>
+      </div>
+  );
+
+  /** The real Struct PromptBar (AIComposer), shared by both windows. */
+  const composerElement = (
+      <AIComposer
+        value={message}
+        onValueChange={setMessage}
+        onEffortChange={(effort) => {
+          effortTokensRef.current = outputTokensForEffort(effort);
+        }}
+        busy={isLoading}
+        onSend={(text, detail) => {
+          void (async () => {
+            // Attachment contents are sent to the model as hidden
+            // context; the chat bubble renders the files/folders as
+            // chips, so a large file never turns the message into a
+            // wall of text.
+            const ctx = await buildAttachmentContext(detail.attachments);
+            void sendMessage(
+              expandCommand(text.trim()),
+              ctx,
+              detail.attachmentItems,
+            );
+          })();
+        }}
+        onAttach={(kind) => (kind === "folder" ? pickFolder() : pickFiles())}
+        onTranscribe={transcribeRecording}
+        onStop={stopChat}
+        placeholder={
+          settings.apiKey || !spec.needsAuth
+            ? t("app.placeholderWithKey")
+            : t("app.placeholderNoKey")
+        }
+        models={promptModels}
+        defaultModel={`${settings.provider}:${settings.model}`}
+        onModelChange={handlePromptModelChange}
+        defaultEffort="Medium"
+        className="w-full"
+      />
+  );
+
+  /** Full chat prompt area: context row, PromptBar and keyboard hints. */
+  const promptBar = (
+    <>
+      {fileContextRow}
+      {composerElement}
+      <div className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-[var(--text-faint)]">
+        <span>{t("app.keyboardHint")}</span>
+        <span>{t("agent.verifyInfo")}</span>
+      </div>
+    </>
+  );
+
+  /** Chat history sidebar. `embedded` renders the panel alone (no nav rail)
+   *  so the IDE window can host it in its own sidebar instead of a floating
+   *  column next to the agent dock. */
+  const renderHistorySidebar = (embedded: boolean) => (
+    <ChatHistorySidebar
+      isOpen={embedded ? true : historySidebarOpen}
+      onToggleHistory={() => setHistorySidebarOpen((open) => !open)}
+      onClose={() => setHistorySidebarOpen(false)}
+      sessions={sessions}
+      activeSessionId={activeSessionId}
+      onSelectSession={selectSession}
+      onNewChat={newChat}
+      onDeleteSession={deleteSession}
+      signedIn={signedIn}
+      workspaceRoot={workspaceRoot}
+      recentProjects={recentFolders}
+      onOpenWorkspace={() => void openWorkspaceFolder()}
+      onSelectProject={selectWorkspaceFolder}
+      contextEntries={contextEntries}
+      pinnedPaths={pinnedPaths}
+      onPinFile={togglePinFile}
+      onAnalyzeProject={handleAnalyzeProject}
+      onSaveSession={() => void handleSaveSession()}
+      onOpenInfoPanel={() => {
+        setSettingsOpen(false);
+        setInfoPanelOpen(true);
+      }}
+      onOpenTab2={() => setTab2Open(true)}
+      onOpenAiSettings={() => {
+        setInfoPanelOpen(false);
+        setPrivacyPolicyOpen(false);
+        setSettingsSection("ai");
+        setSettingsOpen(true);
+      }}
+      onOpenSettings={() => {
+        setInfoPanelOpen(false);
+        setPrivacyPolicyOpen(false);
+        setSettingsOpen(true);
+      }}
+      onOpenPlugins={() => {
+        setInfoPanelOpen(false);
+        setPrivacyPolicyOpen(false);
+        setSettingsSection("plugins");
+        setSettingsOpen(true);
+      }}
+      onOpenAccount={() => {
+        setInfoPanelOpen(false);
+        setPrivacyPolicyOpen(false);
+        setSettingsSection("account");
+        setSettingsOpen(true);
+      }}
+      onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+      onCheckForUpdates={() => void runUpdateCheck(true)}
+      embedded={embedded}
+    />
+  );
+
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 
         <SeasonalEffects themeId={activeSeasonalTheme?.id} />
         <InfoPanel isOpen={infoPanelOpen} onClose={() => setInfoPanelOpen(false)} />
         <PrivacyPolicy isOpen={privacyPolicyOpen} onClose={() => setPrivacyPolicyOpen(false)} />
+        {/* Context-window breakdown — rendered at root (not inside the top
+            toolbar) so its fixed z-[80] layer isn't trapped under the
+            toolbar's z-20 stacking context, where the composer painted
+            over it. */}
+        {ctxPanelOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-[79] bg-black/30"
+              aria-hidden="true"
+              onClick={() => setCtxPanelOpen(false)}
+            />
+            <div
+              className="fixed inset-0 z-[80] flex items-start justify-center p-4 pt-[10vh]"
+              onClick={() => setCtxPanelOpen(false)}
+            >
+              <div
+                className="w-[min(94vw,640px)]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <ContextWindowVisualizer
+                  modelName={`${settings.model || spec.label} · ${formatTokens(ctxLimit)}`}
+                  maxTokens={ctxLimit}
+                  segments={ctxSegments}
+                  title={ctxIsReal ? "Context window" : "Context window [Estimated]"}
+                  className="max-w-none z-10"
+                  settings={settings}
+                  onModelChange={handlePromptModelChange}
+                />
+                <p className="mt-2 text-center text-[10.5px] text-[var(--text-muted)]">
+                  {ctxIsReal
+                    ? "Exact prompt tokens reported by the provider."
+                    : "Estimated from message length — exact numbers appear after the next reply."}
+                </p>
+              </div>
+            </div>
+          </>
+        )}
         {pendingQuestion && (
           <QNA
             key={pendingQuestion.id}
@@ -3112,57 +3376,52 @@ const handleAnimationComplete = () => {
           workspaceRoot={workspaceRoot}
         />
         )}
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          <ChatHistorySidebar
-            isOpen={historySidebarOpen}
-            onToggleHistory={() => setHistorySidebarOpen((open) => !open)}
-            onClose={() => setHistorySidebarOpen(false)}
-            sessions={sessions}
-            activeSessionId={activeSessionId}
-            onSelectSession={selectSession}
-            onNewChat={newChat}
-            onDeleteSession={deleteSession}
-            signedIn={signedIn}
-            workspaceRoot={workspaceRoot}
-            recentProjects={recentFolders}
-            onOpenWorkspace={() => void openWorkspaceFolder()}
-            onSelectProject={selectWorkspaceFolder}
-            contextEntries={contextEntries}
-            pinnedPaths={pinnedPaths}
-            onPinFile={togglePinFile}
-            onAnalyzeProject={handleAnalyzeProject}
-            onSaveSession={() => void handleSaveSession()}
-            onOpenInfoPanel={() => {
-              setSettingsOpen(false);
-              setInfoPanelOpen(true);
-            }}
-            onOpenTab2={() => setTab2Open(true)}
-            onOpenAiSettings={() => {
-              setInfoPanelOpen(false);
-              setPrivacyPolicyOpen(false);
-              setSettingsSection("ai");
-              setSettingsOpen(true);
-            }}
-            onOpenSettings={() => {
-              setInfoPanelOpen(false);
-              setPrivacyPolicyOpen(false);
-              setSettingsOpen(true);
-            }}
-            onOpenPlugins={() => {
-              setInfoPanelOpen(false);
-              setPrivacyPolicyOpen(false);
-              setSettingsSection("plugins");
-              setSettingsOpen(true);
-            }}
-            onOpenAccount={() => {
-              setInfoPanelOpen(false);
-              setPrivacyPolicyOpen(false);
-              setSettingsSection("account");
-              setSettingsOpen(true);
-            }}
-            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-            onCheckForUpdates={() => void runUpdateCheck(true)}
-          />
+        <div className={ide ? "ide-shell relative flex min-h-0 flex-1 overflow-hidden" : "relative flex min-h-0 flex-1 overflow-hidden"}>
+          {/* IDE window (opened as a second Electron window via ?window=ide):
+              Monaco + panels on the left, the agent chat docked on the right. */}
+          {ide && (
+            <Suspense fallback={null}>
+              <IdeWorkspace
+                tabs={editorTabs}
+                activePath={activeEditorPath}
+                workspaceRoot={workspaceRoot}
+                dirtyPaths={editorTabs.filter((tab) => tab.dirty).map((tab) => tab.path)}
+                onOpenFile={(path) => void openFileInEditor(path)}
+                onSelectTab={setActiveEditorPath}
+                onCloseTab={closeEditorTab}
+                onCloseAllTabs={closeAllEditorTabs}
+                onChangeTab={updateEditorTab}
+                onSaveTab={(path) => void saveEditorFile(path)}
+                onAddToChat={addSelectionToChat}
+                onOpenWorkspace={() => void openWorkspaceFolder()}
+                onOpenFileDialog={() => void openFilesFromDialog()}
+                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                chatsPanel={renderHistorySidebar(true)}
+                autoSave={uiSettings.autoSave}
+                onToggleAutoSave={() => updateUiSettings({ autoSave: !uiSettings.autoSave })}
+              />
+            </Suspense>
+          )}
+          {!ide && renderHistorySidebar(false)}
+          {ide ? (
+            <Suspense fallback={null}>
+              <AgentDock
+                messages={messages}
+                activities={activities}
+                loading={isLoading}
+                error={error}
+                pendingApproval={pendingApproval}
+                onApprove={handleApproveTool}
+                onDeny={handleDenyTool}
+                composer={
+                  <>
+                    {fileContextRow}
+                    {composerElement}
+                  </>
+                }
+              />
+            </Suspense>
+          ) : (
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-base)]">
             {/* --- CONTEXT STRIP --- */}
             {/* relative z-20 keeps it ABOVE the scroll fade so it stays visible/clickable */}
@@ -3224,6 +3483,17 @@ const handleAnimationComplete = () => {
                   Browser{browserTabs.length ? ` · ${browserTabs.length}` : ""}
                 </button>
               </div>
+              {!ide && (
+                <button
+                  type="button"
+                  onClick={() => void openIdeWindow()}
+                  title="Open the Struct IDE window (Monaco editor, file explorer, terminal, agent chat)"
+                  className="flex shrink-0 items-center gap-1 rounded bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                >
+                  <IoCodeSlashOutline size={12} />
+                  IDE
+                </button>
+              )}
               {activeEditorPath && (
                 <div className="flex items-center gap-1 rounded border border-(--border) bg-(--fill-1) px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                   <span>
@@ -3277,37 +3547,6 @@ const handleAnimationComplete = () => {
                   <span className="tabular-nums text-[10px] text-[var(--text-faint)]">{ctxPct}%</span>
                 </button>
 
-                {ctxPanelOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-[79] bg-black/30"
-                      aria-hidden="true"
-                      onClick={() => setCtxPanelOpen(false)}
-                    />
-                    <div
-                      className="fixed inset-0 z-[80] flex items-start justify-center p-4 pt-[10vh]"
-                      onClick={() => setCtxPanelOpen(false)}
-                    >
-                      <div
-                        className="w-[min(94vw,640px)]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <ContextWindowVisualizer
-                          modelName={`${settings.model || spec.label} · ${formatTokens(ctxLimit)}`}
-                          maxTokens={ctxLimit}
-                          segments={ctxSegments}
-                          title={ctxIsReal ? "Context window" : "Context window [Estimated]"}
-                          className="max-w-none"
-                        />
-                        <p className="mt-2 text-center text-[10.5px] text-[var(--text-muted)]">
-                          {ctxIsReal
-                            ? "Exact prompt tokens reported by the provider."
-                            : "Estimated from message length — exact numbers appear after the next reply."}
-                        </p>
-                      </div>
-                    </div>
-                  </>
-                )}
               </div>
             </div>
 
@@ -3580,95 +3819,13 @@ const handleAnimationComplete = () => {
             )}
             <div className="relative z-20 shrink-0 px-5 pb-3 pt-2">
               <div className="mx-auto w-full max-w-3xl">
-                <div className="mb-1.5 flex items-center gap-1.5 px-1">
-                  {activeEditorPath ? (
-                    <span
-                      title={t("agent.activeFileContext")}
-                      className="inline-flex items-center gap-1.5 rounded bg-black px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                    >
-                      <span className="h-1 w-1 rounded-full bg-(--text-muted)" />
-                      {activeEditorPath.split(/[\\/]/).pop()}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-faint)]">
-                      {t("app.noFileAttached")}
-                    </span>
-                  )}
-                  <label
-                    className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
-                    title={t("app.toolAllowanceTitle")}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full  bg-black ${
-                        settings.toolAllowance === "none"
-                          ? "bg-red-800"
-                          : settings.toolAllowance === "read-only"
-                            ? "bg-transparent"
-                            : "bg-emerald-500"
-                      }`}
-                    />
-                    <select
-                      aria-label={t("app.toolAllowance")}
-                      className="max-w-[145px] cursor-pointer appearance-none bg-transparent outline-none"
-                      value={settings.toolAllowance ?? "all"}
-                      onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        if (value === "all" || value === "read-only" || value === "none") {
-                          handleSaveSettings({ ...settings, toolAllowance: value });
-                        }
-                      }}
-                    >
-                      <option value="all">{t("app.toolAll")}</option>
-                      <option value="read-only">{t("app.toolReadOnly")}</option>
-                      <option value="none">{t("app.toolNone")}</option>
-                    </select>
-                    <span aria-hidden className="text-[9px] opacity-60">▼</span>
-                  </label>
-                </div>
-                <AIComposer
-                  value={message}
-                  onValueChange={setMessage}
-                  onEffortChange={(effort) => {
-                    effortTokensRef.current = outputTokensForEffort(effort);
-                  }}
-                  busy={isLoading}
-                  onSend={(text, detail) => {
-                    void (async () => {
-                      // Attachment contents are sent to the model as hidden
-                      // context; the chat bubble renders the files/folders as
-                      // chips, so a large file never turns the message into a
-                      // wall of text.
-                      const ctx = await buildAttachmentContext(detail.attachments);
-                      void sendMessage(
-                        expandCommand(text.trim()),
-                        ctx,
-                        detail.attachmentItems,
-                      );
-                    })();
-                  }}
-                  onAttach={(kind) => (kind === "folder" ? pickFolder() : pickFiles())}
-                  onTranscribe={transcribeRecording}
-                  onStop={stopChat}
-                  placeholder={
-                    settings.apiKey || !spec.needsAuth
-                      ? t("app.placeholderWithKey")
-                      : t("app.placeholderNoKey")
-                  }
-                  models={promptModels}
-                  defaultModel={`${settings.provider}:${settings.model}`}
-                  onModelChange={handlePromptModelChange}
-                  defaultEffort="Medium"
-                  className="w-full"
-                />
-                <div className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-[var(--text-faint)]">
-                  <span>{t("app.keyboardHint")}</span>
-                  <span>{t("agent.verifyInfo")}</span>
-                </div>
+                {promptBar}
               </div>
             </div>
             </>
             )}
           </main>
+          )}
         </div>
 
         {/* <BottomPanel

@@ -12,12 +12,18 @@
 "use client";
 
 import * as React from "react";
+import { useMemo } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { IoCashOutline} from "react-icons/io5";
-
-/* ------------------------------------------------------------------ */
-/* Types                                                               */
-/* ------------------------------------------------------------------ */
+import BrandMark from "../../../components/BrandMark";
+import { brandForAgent } from "../../agentBrand";
+import {
+  getProviderSpec,
+  providerById,
+  PROVIDER_OPTIONS,
+  type ProviderSpec,
+} from "../../providers";
+import type { AISettings, ProviderId } from "../../types";
 
 export interface TokenSegment {
   id: string;
@@ -37,11 +43,12 @@ export interface ComponentProps {
   /** Small heading above the bar. */
   title?: string;
   className?: string;
+  /** Current AI settings — drives the brand mark and the model menu. */
+  settings: AISettings;
+  /** Switch provider/model from the header menu (same handler as PromptBar). */
+  onModelChange?: (key: string) => void;
 }
 
-/* ------------------------------------------------------------------ */
-/* Helpers                                                             */
-/* ------------------------------------------------------------------ */
 
 /** Minimal class-name joiner (no shared `cn` helper in this codebase). */
 function cn(...inputs: Array<string | false | null | undefined>) {
@@ -59,19 +66,56 @@ const fmtPercent = (n: number) =>
 const costOf = (s: TokenSegment) =>
   (Math.max(0, s.tokens) / 1_000_000) * s.costPerMillion;
 
-/* ------------------------------------------------------------------ */
-/* Component                                                           */
-/* ------------------------------------------------------------------ */
-
 export function Component({
   modelName,
   maxTokens,
   segments,
   title = "Context window",
   className,
+  settings,
+  onModelChange,
 }: ComponentProps) {
+  const spec: ProviderSpec = getProviderSpec(settings);
+  const activeModel =
+    settings.provider === "freellmapi" ? spec.defaultModel : settings.model;
+  const activeKey = `${settings.provider}:${activeModel}`;
+
+  const promptModels = useMemo(() => {
+    const rows: { key: string; name: string; tag?: string }[] = [
+      {
+        key: activeKey,
+        name: activeModel || spec.label,
+        tag: spec.label,
+      },
+    ];
+    for (const option of PROVIDER_OPTIONS) {
+      if (option.id === settings.provider) continue;
+      const provider = providerById(option.id);
+      rows.push({
+        key: `${option.id}:${provider.defaultModel}`,
+        name: provider.defaultModel || provider.label,
+        tag: provider.label,
+      });
+    }
+    return rows;
+  }, [settings.provider, activeKey, activeModel, spec.label]);
+
   const reduced = !!useReducedMotion();
   const [activeId, setActiveId] = React.useState<string | null>(null);
+  const [modelMenuOpen, setModelMenuOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+
+  // Close the model menu on an outside press (the chip toggles it itself).
+  React.useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [modelMenuOpen]);
 
   const used = segments.reduce((sum, s) => sum + Math.max(0, s.tokens), 0);
   const totalCost = segments.reduce((sum, s) => sum + costOf(s), 0);
@@ -98,7 +142,6 @@ export function Component({
   const spring = reduced
     ? { duration: 0 }
     : { type: "spring" as const, stiffness: 140, damping: 22 };
-
   return (
     <section
       className={cn(
@@ -112,9 +155,65 @@ export function Component({
           <p className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
             {title}
           </p>
-          <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-(--fill-0) px-2.5 py-1 text-xs font-medium">
-            
-            <button className = "hover:bg-(--fill-2) rounded-lg px-3 py-1"><span className="truncate">{modelName}</span></button>
+          <div
+            ref={menuRef}
+            className="relative mt-2 inline-flex items-center gap-1.5 rounded-full bg-(--fill-0) px-0.2 py-0.5 text-xs font-medium"
+          >
+            <button
+              type="button"
+              onClick={() => setModelMenuOpen((value) => !value)}
+              aria-haspopup="menu"
+              aria-expanded={modelMenuOpen}
+              className="flex items-center rounded-lg px-1 py-1 hover:bg-(--fill-2)"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <BrandMark
+                  brand={brandForAgent(settings.provider, activeModel)}
+                  name={spec.label}
+                  size={22}
+                />
+                {modelName}
+              </span>
+            </button>
+
+            {/* Model menu — active provider first, then every other provider's default */}
+            {modelMenuOpen && (
+              <div
+                role="menu"
+                className="absolute left-0 top-[calc(100%+6px)] z-40 max-h-[min(320px,60vh)] w-[260px] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-1.5 shadow-xl"
+              >
+                {promptModels.map((row) => {
+                  const separator = row.key.indexOf(":");
+                  const rowProvider = row.key.slice(0, separator) as ProviderId;
+                  const rowModel = row.key.slice(separator + 1);
+                  const isActive = row.key === activeKey;
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setModelMenuOpen(false);
+                        if (!isActive) onModelChange?.(row.key);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-(--fill-1)"
+                    >
+                      <BrandMark
+                        brand={brandForAgent(rowProvider, rowModel)}
+                        name={row.tag || row.name}
+                        size={18}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{row.name}</span>
+                      {row.tag && (
+                        <span className="shrink-0 text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+                          {row.tag}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

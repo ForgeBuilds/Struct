@@ -44,6 +44,8 @@ interface Props {
   contextEntries?: { name: string; path: string; is_dir: boolean }[];
   /** Paths currently pinned to the agent's context. */
   pinnedPaths?: string[];
+  /** Render only the panel (no nav rail / overlay) so the IDE can host it. */
+  embedded?: boolean;
 }
 
 interface MenuDef {
@@ -103,6 +105,7 @@ export default function ChatHistorySidebar({
   onPinFile,
   contextEntries,
   pinnedPaths,
+  embedded = false,
 }: Props) {
   const [query, setQuery] = useState("");
 
@@ -220,6 +223,7 @@ export default function ChatHistorySidebar({
   const railButton = "flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-(--fill-2) hover:text-[var(--text-primary)]";
   return (
     <>
+    {!embedded && (
     <nav aria-label="Main navigation" className="z-30 flex w-14 shrink-0 flex-col items-center gap-2 py-3">
       <button type="button" onClick={onNewChat} className={railButton} title={t("history.newChat")} aria-label={t("Chat history")}><IoAdd size={21}/></button>
       <button type="button" onClick={onToggleHistory ?? onClose} className={`${railButton} ${isOpen ? "bg-(--fill-1) text-[var(--text-primary)]" : ""}`} aria-label={t("history.chatHistory")} aria-expanded={isOpen}>
@@ -232,17 +236,22 @@ export default function ChatHistorySidebar({
         <button type="button" onClick={onOpenAccount} className={railButton} title="Account" aria-label="Account"><IoPersonCircleOutline size={25}/></button>
       </div>
     </nav>
-    {isOpen && <button onClick={onClose} className="absolute inset-y-0 left-14 z-30 bg-black/30 xl:hidden" style={{ right: 0 }} />}
+    )}
+    {!embedded && isOpen && <button onClick={onClose} className="absolute inset-y-0 left-14 z-30 bg-black/30 xl:hidden" style={{ right: 0 }} />}
     <aside
-      className={`glass-panel shrink-0 overflow-hidden transition-[width] duration-150 ease-out ${
-        isOpen ? "w-[320px] max-xl:absolute max-xl:inset-y-0 max-xl:left-14 max-xl:z-40 max-xl:max-w-[calc(100vw-7rem)]" : "w-0"
-      }`}
+      className={
+        embedded
+          ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-panel)]"
+          : `glass-panel shrink-0 overflow-hidden transition-[width] duration-150 ease-out ${
+              isOpen ? "w-[320px] max-xl:absolute max-xl:inset-y-0 max-xl:left-14 max-xl:z-40 max-xl:max-w-[calc(100vw-7rem)]" : "w-0"
+            }`
+      }
     >
-      {isOpen && (
+      {(embedded || isOpen) && (
         <div className="flex h-full w-full flex-col">
           {/* Menus — relocated from the removed top bar */}
           
-          <div ref={menuRef} className="relative flex shrink-0 items-center gap-0.5 px-1.5 pt-2">
+          <div ref={menuRef} className={embedded ? "hidden" : "relative flex shrink-0 items-center gap-0.5 px-1.5 pt-2"}>
             <img src={appIcon} alt="Struct" className="m-1 h-5 w-5 rounded object-contain" />
             {menus.map((menu) => (
               <button
