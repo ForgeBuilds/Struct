@@ -2,7 +2,7 @@
  * Author: madhusudhan
  * Check the LICENSE in the GitHub repo (https://github.com/ForgeBuilds/Struct) for more information on permissions to use this code.
  */
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../i18n";
 // Temporaily removing seasonal themes
 // import { SEASONAL_THEMES, seasonalThemeForDate, type SeasonalPaletteMode } from "../themes/registry";
@@ -38,6 +38,7 @@ import type { NeoUser, Profile as AccountProfile } from "../lib/auth";
 import { byokAllowed, saveRemoteKey, removeRemoteKey } from "../lib/byok";
 import * as cloudSync from "../lib/cloudSync";
 import appIcon from "../assets/images/icon.png";
+import CanvasJSReact from "@canvasjs/react-charts";
 
 import {
   IoClose, IoInformationCircleOutline,
@@ -55,6 +56,8 @@ import {
 } from "../tokenUsage";
 import PluginsPanel from "../../components/plugins";
 
+const CanvasJSChart = CanvasJSReact.CanvasJSChart;
+
 function TokenUsageChart({
   days,
   chartLabel,
@@ -66,132 +69,60 @@ function TokenUsageChart({
   totalLabel: string;
   emptyLabel: string;
 }) {
-  const width = 640;
-  const left = 54;
-  const right = 12;
-  const top = 14;
-  const bottom = 38;
-  const plotHeight = 126;
-  const plotWidth = width - left - right;
-  const maxTokens = Math.max(1, ...days.map((day) => day.input + day.output));
-  const yTicks = maxTokens < 2
-    ? [{ fraction: 0, value: 0 }, { fraction: 1, value: maxTokens }]
-    : [
-        { fraction: 0, value: 0 },
-        { fraction: 0.5, value: maxTokens / 2 },
-        { fraction: 1, value: maxTokens },
-      ];
-  const points = days.map((day, index) => ({
-      x: left + (plotWidth * index) / Math.max(1, days.length - 1),
-      total: day.input + day.output,
-      y: top + plotHeight * (1 - (day.input + day.output) / maxTokens),
-      day,
-    }));
-  const linePath = points
-    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x} ${point.y}`)
-    .join(" ");
-  const areaPath = `${linePath} L ${points.at(-1)?.x ?? left} ${top + plotHeight} L ${left} ${top + plotHeight} Z`;
-  const empty = days.every((day) => day.input + day.output === 0);
-  const latestTotal = (days.at(-1)?.input ?? 0) + (days.at(-1)?.output ?? 0);
-  const previous = days.at(-2);
-  const previousTotal = (previous?.input ?? 0) + (previous?.output ?? 0);
-  const change = previousTotal > 0
-    ? Math.round(((latestTotal - previousTotal) / previousTotal) * 100)
-    : null;
+  const weekTotal = days.reduce((sum, day) => sum + day.input + day.output, 0);
+  const empty = weekTotal === 0;
+
+  // CanvasJS pie of the last 7 days: each slice is a day's share of the week.
+  const options = useMemo(
+    () => ({
+      animationEnabled: true,
+      exportEnabled: true,
+      theme: "dark2",
+      backgroundColor: "transparent",
+      height: 210,
+      title: {
+        text: chartLabel,
+        fontSize: 12,
+        fontColor: "#a1a1a1",
+        fontWeight: "normal",
+      },
+      legend: {
+        fontSize: 10,
+        fontColor: "#a1a1a1",
+        markerSize: 6,
+      },
+      data: [
+        {
+          type: "pie",
+          indexLabel: "{label}: {y}%",
+          indexLabelFontSize: 10,
+          indexLabelFontColor: "#d4d4d8",
+          startAngle: -90,
+          dataPoints: days.map((day) => ({
+            y: day.input + day.output,
+            label: new Date(`${day.date}T00:00:00`).toLocaleDateString(undefined, {
+              weekday: "short",
+            }),
+          })),
+        },
+      ],
+    }),
+    [days, chartLabel],
+  );
 
   return (
-    <div className="rounded-lg border border-(--border) bg-(--fill-1) px-3 py-3">
-      <div className="mb-2 flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+    <div className="rounded-lg bg-(--fill-0) px-3 py-3">
+      <div className="mb-1 flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
         <span className="flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-(--accent)" />
           {totalLabel}
         </span>
-        <span className={`tabular-nums ${change === null ? "" : change >= 0 ? "text-(--success)" : "text-(--danger)"}`}>
-          {change === null ? formatTokens(latestTotal) : `${change >= 0 ? "+" : ""}${change}%`}
-        </span>
+        <span className="tabular-nums">{formatTokens(weekTotal)}</span>
       </div>
-      <svg
-        viewBox={`0 0 ${width} ${top + plotHeight + bottom}`}
-        className="block h-40 w-full overflow-visible"
-        role="img"
-        aria-label={`${chartLabel}: ${totalLabel}`}
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <linearGradient id="token-usage-area" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.015" />
-          </linearGradient>
-        </defs>
-        {yTicks.map(({ fraction, value }) => {
-          const y = top + plotHeight * (1 - fraction);
-          return (
-            <g key={value}>
-              <line
-                x1={left}
-                x2={width - right}
-                y1={y}
-                y2={y}
-                stroke="var(--border-strong)"
-                strokeDasharray={fraction === 0 ? undefined : "3 5"}
-              />
-              <text
-                x={left - 8}
-                y={y + 3}
-                textAnchor="end"
-                fill="var(--text-faint)"
-                fontSize="10"
-              >
-                {formatTokens(Math.round(value))}
-              </text>
-            </g>
-          );
-        })}
-        <path d={areaPath} fill="url(#token-usage-area)" />
-        <path
-          d={linePath}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="2.5"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        {points.map((point) => (
-            <circle
-              key={point.day.date}
-              cx={point.x}
-              cy={point.y}
-              r="4"
-              fill="var(--bg-elevated)"
-              stroke="var(--accent)"
-              strokeWidth="2"
-            >
-              <title>
-                {`${point.day.date} · ${point.total.toLocaleString()} tokens · ${point.day.requests} requests`}
-              </title>
-            </circle>
-          ))}
-        {days.map((day, index) => {
-          const x = left + (plotWidth * index) / Math.max(1, days.length - 1);
-          const label = new Date(`${day.date}T00:00:00`).toLocaleDateString(undefined, {
-            weekday: "short",
-          });
-          return (
-            <text
-              key={day.date}
-              x={x}
-              y={top + plotHeight + 23}
-              textAnchor="middle"
-              fill="var(--text-faint)"
-              fontSize="10"
-            >
-              {label}
-            </text>
-          );
-        })}
-      </svg>
-      {empty && (
-        <p className="text-center text-[10.5px] text-[var(--text-faint)]">{emptyLabel}</p>
+      {empty ? (
+        <p className="py-10 text-center text-[10.5px] text-[var(--text-faint)]">{emptyLabel}</p>
+      ) : (
+        <CanvasJSChart options={options} containerProps={{ width: "100%", height: "210px" }} />
       )}
     </div>
   );
@@ -1634,6 +1565,25 @@ export default function SettingsPanel({
                 <Row title={t("settings.temperature")} description={t("settings.temperatureDesc")}>
                   <Slider value={aiSettings.temperature} min={0} max={2} step={0.1} onChange={(v) => updateAi("temperature", v)} />
                 </Row>
+                <Row
+                  title={t("settings.localContext")}
+                  description={t("settings.localContextDesc")}
+                >
+                  <select
+                    aria-label={t("settings.localContext")}
+                    value={aiSettings.localContextTokens ?? 32768}
+                    onChange={(e) => updateAi("localContextTokens", Number(e.target.value))}
+                    className="cursor-pointer rounded-md bg-(--fill-1) px-2 py-1.5 text-[12px] text-[var(--text-primary)] outline-none"
+                  >
+                    <option value={0}>{t("settings.localContextAuto")}</option>
+                    <option value={4096}>4k</option>
+                    <option value={8192}>8k</option>
+                    <option value={16384}>16k</option>
+                    <option value={32768}>32k</option>
+                    <option value={65536}>64k</option>
+                    <option value={131072}>128k</option>
+                  </select>
+                </Row>
                 <SectionTitle>{t("settings.secBehavior")}</SectionTitle>
                 <Row title={t("settings.autoApprove")} description={t("settings.autoApproveDesc")}>
                   <Toggle checked={!!aiSettings.autoApproveTools} onChange={(v) => updateAi("autoApproveTools", v)} />
@@ -2072,7 +2022,7 @@ export default function SettingsPanel({
                   return (
                     <>
                       <SectionTitle>{t("settings.dashBudget")}</SectionTitle>
-                      <div className="rounded-lg bg-(--fill-1) px-3 py-2.5">
+                      <div className="rounded-lg bg-(--fill-0) px-3 py-2.5">
                         <div className="mb-1.5 flex items-center justify-between text-[10.5px]">
                           <span className="text-[var(--text-muted)]">
                             {t("settings.dashDailyBudget", {
@@ -2160,11 +2110,11 @@ export default function SettingsPanel({
                     {t("settings.dashEmpty")}
                   </p>
                 ) : (
-                  <div className="flex flex-col gap-1">
+                  <div className="flex flex-col gap-1 rounded-lg">
                     {usageSnapshot.recent.slice(0, 8).map((r, i) => (
                       <div
                         key={`${r.at}-${i}`}
-                        className="flex items-center justify-between  px-3 py-1.5 text-[11px]"
+                        className="flex items-center justify-between  px-3 py-1.5 text-[11px] border"
                       >
                         <span className="min-w-0 truncate text-[var(--text-primary)]">
                           {r.provider} · {r.model}

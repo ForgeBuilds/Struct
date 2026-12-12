@@ -15,12 +15,14 @@ import { ErrorProvider } from './errorContext'
 // Single-window chat app. Electron draws the native frame; the renderer is
 // only ever the chat interface.
 const App = lazy(() => import('./App.tsx'))
+const DesktopWindow = lazy(() => import('./DesktopWindow.tsx'))
+const windowMode = new URLSearchParams(window.location.search).get('window')
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorProvider>
       <Suspense fallback={null}>
-        <App />
+        {windowMode === 'desktop' ? <DesktopWindow /> : <App />}
       </Suspense>
     </ErrorProvider>
   </StrictMode>,

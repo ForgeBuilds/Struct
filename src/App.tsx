@@ -131,7 +131,7 @@ import {
   type UiSettings,
 } from "./uiSettings";
 import { getActiveLanguage, setActiveLanguage } from "./i18n";
-import { IoAlertSharp, /*IoBarChartOutline, IoBugOutline*/ IoCheckmark, IoCopyOutline, IoFolderOutline, /*IoSparkles*/ /*IoTerminal,*/ IoThumbsDownSharp, IoThumbsUpSharp, /*IoInformation*/ } from "react-icons/io5";
+import { IoAlertSharp, /*IoBarChartOutline, IoBugOutline*/ IoCheckmark, IoCopyOutline, IoDesktopOutline, IoFolderOutline, /*IoSparkles*/ /*IoTerminal,*/ IoThumbsDownSharp, IoThumbsUpSharp, /*IoInformation*/ } from "react-icons/io5";
 import { shortPath } from "./utils";
 import { providerFetch as platformFetch } from "./providerConnection";
 // import { IoStop } from "react-icons/io5";
@@ -273,19 +273,27 @@ const APP_VERSION = isNativeRuntime()
 const CONTEXT_LIMITS: Array<[string, number]> = [
   ["gpt-4o", 128000],
   ["gpt-4.1", 1000000],
+  ["gpt-4-turbo", 128000],
   ["gpt-5", 400000],
   ["o1", 200000],
   ["o3", 200000],
+  ["o4", 200000],
   ["claude", 200000],
   ["gemini-2.5-pro", 1048576],
   ["gemini-2.5-flash", 1048576],
+  ["gemini-2.0", 1048576],
   ["gemini-1.5", 1048576],
   ["gemini", 32768],
   ["deepseek", 65536],
+  ["qwen3", 131072],
   ["qwen", 32768],
   ["mistral", 32768],
   ["grok", 131072],
-  ["llama", 131072], // Llama 3.x is 128k — 8k made modern models look ~16× too full
+  ["llama-4", 1000000],
+  ["llama", 131072], // Llama 3.x is 128k
+  ["kimi", 262144],
+  ["glm", 131072],
+  ["minimax", 1048576],
 ];
 
 /** Small icon used on the welcome-screen action cards. */
@@ -304,7 +312,16 @@ const CONTEXT_LIMITS: Array<[string, number]> = [
 //   }
 // }
 
-function contextLimitFor(model: string): number {
+function contextLimitFor(
+  model: string,
+  provider?: ProviderId,
+  localContextTokens?: number,
+): number {
+  // Local runtimes use whatever context we actually request from them
+  // (num_ctx / --ctx-size), so the badge should show that, not a guess.
+  if (provider === "ollama" || provider === "llamacpp") {
+    return localContextTokens && localContextTokens > 0 ? localContextTokens : 4096;
+  }
   const m = model.toLowerCase();
   for (const [key, limit] of CONTEXT_LIMITS) {
     if (m.includes(key)) return limit;
@@ -620,7 +637,11 @@ export default function App() {
   // `messages`, this number follows it when you switch AI models mid-chat; each
   // new turn just refreshes the reading. Until the first reading lands we fall
   // back to a char/4 estimate (shown with a leading `~`).
-  const ctxLimit = contextLimitFor(settings.model);
+  const ctxLimit = contextLimitFor(
+    settings.model,
+    settings.provider,
+    settings.localContextTokens,
+  );
   const estTokens = (() => {
     let chars = settings.systemPrompt.length + 800; // headroom for agent prompt
     for (const m of messages) chars += m.content.length;
@@ -1186,7 +1207,9 @@ export default function App() {
         model = selection.model;
         baseUrl = "http://127.0.0.1:11434";
       } else {
-        await startLlamaCppServer(selection.modelId);
+        await startLlamaCppServer(selection.modelId, {
+          contextLength: settings.localContextTokens ?? 32768,
+        });
         provider = "llamacpp";
         model = "local";
         baseUrl = "http://127.0.0.1:18080";
@@ -1616,6 +1639,16 @@ export default function App() {
   useLayoutEffect(() => {
     syncAllOpenTabsRef.current = syncAllOpenTabs;
   });
+
+  /** Open the live desktop mirror in its own window (browser tab in the web preview). */
+  const openDesktopWindow = async () => {
+    try {
+      if (window.neoDesktop) await invoke("open_desktop_window");
+      else window.open(`${window.location.pathname}?window=desktop`, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   /** Approve a pending destructive tool call. */
   const handleApproveTool = (id: string) => {
@@ -2650,7 +2683,7 @@ MCP call rules:
               }),
           };
           try {
-            const result = await executeTool(call.name, args, effRoot, editor, swarm);
+            const result = await executeTool(call.name, args, effRoot, editor, swarm, undefined, { noVision: visionUnsupported(settings) });
             return {
               ok: result.ok,
               output: truncateToolOutput(result.output),
@@ -3263,6 +3296,15 @@ const handleAnimationComplete = () => {
                   Browser{browserTabs.length ? ` · ${browserTabs.length}` : ""}
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => void openDesktopWindow()}
+                title="Open the live view of the agents' virtual desktops in its own window"
+                className="flex shrink-0 items-center gap-1 rounded bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+              >
+                <IoDesktopOutline size={12} />
+                Desktop
+              </button>
               {activeEditorPath && (
                 <div className="flex items-center gap-1 rounded border border-(--border) bg-(--fill-1) px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                   <span>
@@ -3700,6 +3742,12 @@ const handleAnimationComplete = () => {
           isOpen={commandPaletteOpen}
           onClose={() => setCommandPaletteOpen(false)}
           commands={[
+            {
+              id: "toggle-live-desktop",
+              label: "Live desktop viewer",
+              category: "View",
+              action: () => void openDesktopWindow(),
+            },
             {
               id: "open-ai-settings",
               label: t("app.aiSettings"),

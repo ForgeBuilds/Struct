@@ -34,6 +34,7 @@ x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
 
 Display = ctypes.c_void_p
 Window = ctypes.c_ulong
+GC = ctypes.c_void_p
 
 x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
 x11.XOpenDisplay.restype = Display
@@ -46,6 +47,13 @@ x11.XDisplayWidth.argtypes = [Display, ctypes.c_int]
 x11.XDisplayWidth.restype = ctypes.c_int
 x11.XDisplayHeight.argtypes = [Display, ctypes.c_int]
 x11.XDisplayHeight.restype = ctypes.c_int
+x11.XSetWindowBackground.argtypes = [Display, Window, ctypes.c_ulong]
+x11.XClearWindow.argtypes = [Display, Window]
+x11.XDefaultGC.argtypes = [Display, ctypes.c_int]
+x11.XDefaultGC.restype = GC
+x11.XSetForeground.argtypes = [Display, GC, ctypes.c_ulong]
+x11.XFillRectangle.argtypes = [Display, Window, GC, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+x11.XFillRectangle.restype = ctypes.c_int
 x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
 x11.XStringToKeysym.restype = ctypes.c_ulong
 x11.XKeysymToKeycode.argtypes = [Display, ctypes.c_ulong]
@@ -236,6 +244,27 @@ class X11:
         self.root = x11.XDefaultRootWindow(self.display)
         self.width = x11.XDisplayWidth(self.display, self.screen)
         self.height = x11.XDisplayHeight(self.display, self.screen)
+        self.paint_root()
+
+    def paint_root(self):
+        """Give the bare Xvfb root a visible dark desktop with a faint grid.
+
+        Without this the whole screen is pure black, which looks like a broken
+        capture and gives the agent no sense of scale or orientation.
+        """
+        try:
+            x11.XSetWindowBackground(self.display, self.root, 0x20242A)
+            x11.XClearWindow(self.display, self.root)
+            gc = x11.XDefaultGC(self.display, self.screen)
+            x11.XSetForeground(self.display, gc, 0x2A3038)
+            for gx in range(0, self.width, 64):
+                x11.XFillRectangle(self.display, self.root, gc, gx, 0, 1, self.height)
+            for gy in range(0, self.height, 64):
+                x11.XFillRectangle(self.display, self.root, gc, 0, gy, self.width, 1)
+            self.sync()
+        except Exception:
+            # A themed root is cosmetic; never block input over it.
+            pass
 
     def sync(self):
         x11.XSync(self.display, 0)
@@ -514,6 +543,8 @@ class X11:
             child_ret = Window()
             rx = ctypes.c_int()
             ry = ctypes.c_int()
+            wx = ctypes.c_int()
+            wy = ctypes.c_int()
             mask = ctypes.c_uint()
             ok = x11.XQueryPointer(
                 self.display,
@@ -522,8 +553,11 @@ class X11:
                 ctypes.byref(child_ret),
                 ctypes.byref(rx),
                 ctypes.byref(ry),
+                ctypes.byref(wx),
+                ctypes.byref(wy),
                 ctypes.byref(mask),
             )
+            cx = cy = None
             if ok:
                 cx, cy = rx.value, ry.value
                 # draw a 15x15 thick cross marker at the cursor position
@@ -553,7 +587,7 @@ class X11:
                             rgb[ny * w * 3 + nx * 3 + 1] = 0   # G
                             rgb[ny * w * 3 + nx * 3 + 2] = 0   # B
             # ------------------------------------------------
-            return base64.b64encode(_png(w, h, rgb)).decode("ascii"), w, h
+            return base64.b64encode(_png(w, h, rgb)).decode("ascii"), w, h, cx, cy
         finally:
             x11.XDestroyImage(ptr)
 
@@ -622,8 +656,15 @@ def main():
                     "height": dev.height,
                 }
             elif op == "screenshot":
-                png, w, h = dev.screenshot()
-                result = {"ok": True, "png": png, "width": w, "height": h}
+                png, w, h, cx, cy = dev.screenshot()
+                result = {
+                    "ok": True,
+                    "png": png,
+                    "width": w,
+                    "height": h,
+                    "x": cx,
+                    "y": cy,
+                }
             elif op == "quit":
                 print(json.dumps({"ok": True}), flush=True)
                 break

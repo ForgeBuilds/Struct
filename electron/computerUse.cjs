@@ -646,9 +646,12 @@ async function openApp(args, display) {
 
   if (outcome.error) {
     const code = outcome.error.code
+    const installed = suggestGuiApps()
     const hint =
       code === 'ENOENT'
-        ? `"${bin}" was not found. Use an installed command name, or pass the full path to the application.`
+        ? `"${bin}" was not found. Use an installed command name, or pass the full path to the application.${
+            installed.length ? ` Installed GUI apps here: ${installed.join(', ')}.` : ''
+          }`
         : `Failed to launch "${appName}": ${outcome.error.message}`
     throw new Error(hint)
   }
@@ -690,6 +693,81 @@ const virtualHelpers = new Map() // ":90" -> helper state
 let x11Script = null
 let x11Dir = null
 let nextDisplayNumber = 90
+
+/** Lightweight window managers, best first. One is started when available so
+ *  the bare X server behaves like a desktop (windows map, focus works). */
+const WM_CANDIDATES = [
+  'openbox',
+  'fluxbox',
+  'icewm',
+  'metacity',
+  'xfwm4',
+  'matchbox-window-manager',
+  'jwm',
+  'twm',
+]
+
+/** Common GUI binaries offered as launch suggestions when one is missing. */
+const GUI_APP_CANDIDATES = [
+  'xterm',
+  'xeyes',
+  'firefox',
+  'chromium',
+  'chromium-browser',
+  'google-chrome',
+  'code',
+  'nautilus',
+  'thunar',
+  'gedit',
+  'konsole',
+  'gnome-terminal',
+]
+
+function findExecutable(name) {
+  const separator = process.platform === 'win32' ? ';' : ':'
+  for (const dir of String(process.env.PATH || '').split(separator)) {
+    if (!dir) continue
+    try {
+      if (existsSync(join(dir, name))) return join(dir, name)
+    } catch {
+      /* unreadable PATH entry */
+    }
+  }
+  return null
+}
+
+function findWindowManager() {
+  for (const candidate of WM_CANDIDATES) {
+    if (findExecutable(candidate)) return candidate
+  }
+  return null
+}
+
+/** Panels/taskbars that complete the "traditional desktop" look. */
+const PANEL_CANDIDATES = ['tint2', 'xfce4-panel', 'lxpanel', 'polybar', 'plank']
+
+function findPanel() {
+  for (const candidate of PANEL_CANDIDATES) {
+    if (findExecutable(candidate)) return candidate
+  }
+  return null
+}
+
+/** Count only app processes that are still alive, and prune dead pids. */
+function liveAppCount(record) {
+  for (const pid of [...record.apps]) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      record.apps.delete(pid)
+    }
+  }
+  return record.apps.size
+}
+
+function suggestGuiApps() {
+  return GUI_APP_CANDIDATES.filter((name) => findExecutable(name)).slice(0, 6)
+}
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -907,6 +985,8 @@ async function virtualStart(args = {}) {
     spawnError: null,
     pointer: { x: 0, y: 0 },
     apps: new Set(),
+    windowManager: null,
+    panel: null,
     stopping: false,
     spawnedAt: Date.now(),
   }
@@ -955,6 +1035,42 @@ async function virtualStart(args = {}) {
     const state = await startX11Helper(display)
     record.width = state.width || width
     record.height = state.height || height
+
+    // Give the desktop a window manager when one is installed: without it
+    // windows open unfocused and unmanaged, which is what pushes agents into
+    // shell workarounds.
+    const wm = findWindowManager()
+    if (wm) {
+      try {
+        const wmChild = spawn(wm, [], {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, DISPLAY: display, WAYLAND_DISPLAY: '' },
+        })
+        wmChild.on('error', () => {})
+        wmChild.unref()
+        record.windowManager = { name: wm, pid: wmChild.pid }
+      } catch {
+        /* optional: the desktop still works without one */
+      }
+    }
+
+    // A panel/taskbar makes the screen read as a desktop instead of a void.
+    const panel = findPanel()
+    if (panel) {
+      try {
+        const panelChild = spawn(panel, [], {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, DISPLAY: display, WAYLAND_DISPLAY: '' },
+        })
+        panelChild.on('error', () => {})
+        panelChild.unref()
+        record.panel = { name: panel, pid: panelChild.pid }
+      } catch {
+        /* optional */
+      }
+    }
   } catch (error) {
     await virtualStop({ id: display }).catch(() => {})
     const spawnError = record.spawnError
@@ -1008,6 +1124,30 @@ async function virtualStop(args = {}) {
 
   if (record) {
     record.stopping = true
+    if (record.windowManager) {
+      try {
+        process.kill(-record.windowManager.pid, 'SIGTERM')
+      } catch {
+        try {
+          process.kill(record.windowManager.pid, 'SIGTERM')
+        } catch {
+          /* already gone */
+        }
+      }
+      record.windowManager = null
+    }
+    if (record.panel) {
+      try {
+        process.kill(-record.panel.pid, 'SIGTERM')
+      } catch {
+        try {
+          process.kill(record.panel.pid, 'SIGTERM')
+        } catch {
+          /* already gone */
+        }
+      }
+      record.panel = null
+    }
     for (const pid of record.apps) {
       try {
         process.kill(-pid, 'SIGTERM')
@@ -1039,7 +1179,17 @@ async function virtualStop(args = {}) {
   return { ok: true, id, stopped: Boolean(record || state) }
 }
 
-function virtualInfo(record) {
+async function virtualInfo(record) {
+  // Ask the X server for the live pointer so viewers show the real cursor
+  // position, not just the last position our own tools commanded.
+  try {
+    const live = await sendVirtual(record.display, { op: 'info' }, 4000)
+    if (Number.isFinite(live.x) && Number.isFinite(live.y)) {
+      record.pointer = { x: live.x, y: live.y }
+    }
+  } catch {
+    /* keep the last known pointer */
+  }
   const bounds = { x: 0, y: 0, width: record.width, height: record.height }
   return {
     ok: true,
@@ -1055,6 +1205,8 @@ function virtualInfo(record) {
       absolutePointer: true,
     },
     pointer: { ...record.pointer },
+    windowManager: record.windowManager ? record.windowManager.name : null,
+    panel: record.panel ? record.panel.name : null,
     screen: { x: 0, y: 0, width: record.width, height: record.height },
     displays: [
       {
@@ -1145,6 +1297,11 @@ async function virtualKey(record, args) {
 async function virtualScreenshot(record, args = {}) {
   const result = await sendVirtual(record.display, { op: 'screenshot' }, 25000)
   if (!result.png) throw new Error('The virtual desktop returned an empty screenshot')
+  // The helper queries the live X pointer while capturing, so keep our
+  // record in sync even when an app (not the agent) moved the cursor.
+  if (Number.isFinite(result.x) && Number.isFinite(result.y)) {
+    record.pointer = { x: result.x, y: result.y }
+  }
 
   const { nativeImage } = electron()
   let image = nativeImage.createFromBuffer(Buffer.from(result.png, 'base64'))
@@ -1206,6 +1363,42 @@ async function virtualOpenApp(record, args) {
   return result
 }
 
+/**
+ * One live-view frame: capture, downscale and JPEG-encode without touching
+ * disk. The viewer polls this a few times a second and overlays the pointer,
+ * so the headless Xvfb desktop is watchable while agents work on it.
+ */
+async function virtualFrame(record, args = {}) {
+  const result = await sendVirtual(record.display, { op: 'screenshot' }, 25000)
+  if (!result.png) throw new Error('The virtual desktop returned an empty frame')
+  if (Number.isFinite(result.x) && Number.isFinite(result.y)) {
+    record.pointer = { x: result.x, y: result.y }
+  }
+
+  const { nativeImage } = electron()
+  let image = nativeImage.createFromBuffer(Buffer.from(result.png, 'base64'))
+  if (image.isEmpty()) throw new Error('The virtual desktop frame could not be decoded')
+  const maxWidth = clamp(Math.round(Number(args.maxWidth) || 960), 320, 1920)
+  if (image.getSize().width > maxWidth) {
+    image = image.resize({ width: maxWidth, quality: 'good' })
+  }
+  const size = image.getSize()
+  const buffer = image.toJPEG(clamp(Math.round(Number(args.quality) || 70), 40, 90))
+
+  return {
+    ok: true,
+    display: record.display,
+    width: size.width,
+    height: size.height,
+    mime: 'image/jpeg',
+    dataUrl: `data:image/jpeg;base64,${buffer.toString('base64')}`,
+    pointer: { ...record.pointer },
+    desktop: { width: record.width, height: record.height },
+    apps: liveAppCount(record),
+    capturedAt: Date.now(),
+  }
+}
+
 /* ── Router ───────────────────────────────────────────────────────────────── */
 
 async function invoke(command, args = {}) {
@@ -1239,13 +1432,17 @@ async function invoke(command, args = {}) {
           width: r.width,
           height: r.height,
           pointer: { ...r.pointer },
-          apps: r.apps.size,
+          apps: liveAppCount(r),
+          windowManager: r.windowManager ? r.windowManager.name : null,
+          panel: r.panel ? r.panel.name : null,
         })),
       }
     case 'virtual_info':
       return virtualInfo(requireVirtual(a))
     case 'virtual_screenshot':
       return virtualScreenshot(requireVirtual(a), a)
+    case 'virtual_frame':
+      return virtualFrame(requireVirtual(a), a)
     case 'virtual_move':
       return virtualMove(requireVirtual(a), a)
     case 'virtual_click':

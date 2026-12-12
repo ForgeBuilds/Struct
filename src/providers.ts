@@ -593,7 +593,11 @@ export function historyWithoutImages(history: Message[]): Message[] {
  */
 export function looksLikeImageError(status: number, detail: string): boolean {
   if (status === 413) return true;
-  if (status !== 400 && status !== 415 && status !== 422 && status !== 500) return false;
+  // 404 covers routers (OpenRouter et al.) that reject the request when no
+  // endpoint of the selected model accepts image input.
+  if (status !== 400 && status !== 404 && status !== 415 && status !== 422 && status !== 500) {
+    return false;
+  }
   return /image|vision|multimodal|media|inline.?data|unsupported.*(content|type)|content.*(not|un)supported/i.test(
     detail,
   );
@@ -921,7 +925,13 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       model: s.model,
       messages: [{ role: "system", content: s.systemPrompt }, ...toOllamaMessages(history)],
       stream: true,
-      options: { temperature: s.temperature, num_predict: opts?.maxOutputTokens },
+      options: {
+        temperature: s.temperature,
+        num_predict: opts?.maxOutputTokens,
+        // Without num_ctx Ollama falls back to its own small default (4096),
+        // which silently truncates long prompts and tool loops.
+        ...(s.localContextTokens ? { num_ctx: s.localContextTokens } : {}),
+      },
       ...(opts?.enableTools && !nativeToolsUnsupported(s) ? { tools: openAiTools(opts) } : {}),
     }),
     // Ollama sends newline-delimited JSON (no `data:` prefix). The final chunk

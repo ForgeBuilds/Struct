@@ -208,7 +208,7 @@ function childSystemPrompt(
     desktop === "none"
       ? "\n\nDesktop access: none. Do not try to use computer_* tools; solve the task with files, commands and web tools."
       : desktop === "virtual"
-        ? "\n\nYou have your own isolated virtual desktop with its own pointer and screen. computer_* tools act only there, never on the user's real screen. It may have no window manager: open an app, then use computer_screenshot to see it."
+        ? "\n\nYou have your own isolated virtual desktop with its own pointer and screen. computer_* tools act only there, never on the user's real screen. A window manager is started when one is installed. Prefer computer_* tools (computer_open_app, computer_screenshot, computer_move, computer_click, computer_type, computer_key) over shell commands for GUI work; if an app fails to launch, the error lists installed GUI apps you can try."
         : "\n\nYou share the user's real desktop with the other agents. Rounds that touch the desktop are serialized automatically; screenshot, act, then screenshot again to verify.";
   return `${options.settings.systemPrompt}
 
@@ -399,6 +399,7 @@ async function runChildAgent(
             options,
             allowList,
             desktop === "virtual" ? getDesktop : null,
+            noVision,
           );
           options.onEvent?.({
             type: "agent_tool",
@@ -500,6 +501,7 @@ async function runChildTool(
   options: SwarmRunOptions,
   allowList: Set<string> | null,
   getDesktop: (() => Promise<SwarmDesktopSession>) | null,
+  noVision: boolean,
 ): Promise<ToolResult> {
   if (call.name === "spawn_agents") {
     return { ok: false, output: "Sub-agents cannot spawn other sub-agents." };
@@ -540,6 +542,25 @@ async function runChildTool(
         "This operation needs user approval and sub-agents cannot request it. Report the proposed action instead.",
     };
   }
+  // Shell commands in a virtual-desktop swarm belong to that desktop: GUI
+  // launches from the shell would otherwise open on the user's real screen.
+  if (call.name === "run_command" && desktop === "virtual" && getDesktop) {
+    try {
+      const session = await getDesktop();
+      const command = String(call.arguments.command ?? "");
+      if (command && !/\bDISPLAY=/.test(command)) {
+        call = {
+          ...call,
+          arguments: {
+            ...call.arguments,
+            command: `DISPLAY=${session.id} WAYLAND_DISPLAY= ${command}`,
+          },
+        };
+      }
+    } catch {
+      /* no desktop available: run the command unchanged */
+    }
+  }
   if (desktop === "virtual" && call.name.startsWith("computer_") && getDesktop) {
     try {
       const session = await getDesktop();
@@ -550,6 +571,7 @@ async function runChildTool(
         options.editor,
         undefined,
         session,
+        { noVision },
       );
     } catch (error) {
       return {
@@ -561,7 +583,7 @@ async function runChildTool(
     }
   }
   try {
-    return await executeTool(call.name, call.arguments, options.workspaceRoot, options.editor);
+    return await executeTool(call.name, call.arguments, options.workspaceRoot, options.editor, undefined, undefined, { noVision });
   } catch (error) {
     return {
       ok: false,

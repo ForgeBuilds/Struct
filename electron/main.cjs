@@ -57,6 +57,8 @@ const freellmapi = require('./freellmapi.cjs')
 const freecad = require('./freecad.cjs')
 /* Generic desktop control: screenshots + absolute pointer/keyboard (Linux). */
 const computerUse = require('./computerUse.cjs')
+/* Live view of virtual desktops: x11vnc + a local WebSocket proxy. */
+const vnc = require('./vnc.cjs')
 
 /*Spotify OAuth loopback (Authorization Code + PKCE)
  * Spotify only accepts HTTPS or loopback redirect URIs, so the consent
@@ -148,6 +150,7 @@ if (process.env.NEO_DISABLE_HARDWARE_ACCELERATION === '1') {
 const APP_PROTOCOL = 'agenticcoder'
 let mainWindow
 let freeLLMAPIWindow
+let desktopWindow
 const browserPreviewViews = new Map()
 let deepLinkReady = false
 const pendingDeepLinks = []
@@ -236,6 +239,45 @@ function createWindow() {
   if (devUrl) mainWindow.loadURL(devUrl).catch((e) => console.error('[electron] load:', e))
   else mainWindow.loadFile(join(__dirname, '..', 'dist', 'index.html')).catch((e) => console.error('[electron] load file:', e))
 }
+/** Open (or focus) the standalone live-desktop window and optionally select a display. */
+async function openDesktopWindow(display) {
+  const focusDisplay = () => {
+    if (display && desktopWindow && !desktopWindow.isDestroyed()) {
+      desktopWindow.webContents.send('neo:event', { event: 'desktop:focus', payload: { id: display } })
+    }
+  }
+  if (desktopWindow && !desktopWindow.isDestroyed()) {
+    if (desktopWindow.isMinimized()) desktopWindow.restore()
+    desktopWindow.show()
+    desktopWindow.focus()
+    focusDisplay()
+    return true
+  }
+  desktopWindow = new BrowserWindow({
+    width: 1180, height: 800, minWidth: 720, minHeight: 480, show: false,
+    frame: true, autoHideMenuBar: true, backgroundColor: '#1f1f1f', title: 'Struct Desktop',
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  })
+  desktopWindow.once('ready-to-show', () => { if (desktopWindow) desktopWindow.show() })
+  desktopWindow.on('closed', () => { desktopWindow = undefined })
+  desktopWindow.webContents.once('did-finish-load', focusDisplay)
+  desktopWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternal(url).catch((e) => console.error('[electron] openExternal:', e))
+    return { action: 'deny' }
+  })
+  const devUrl = process.env.NEO_DEV_SERVER_URL
+  if (devUrl) {
+    const url = new URL(devUrl)
+    url.searchParams.set('window', 'desktop')
+    await desktopWindow.loadURL(url.toString())
+  } else {
+    await desktopWindow.loadFile(join(__dirname, '..', 'dist', 'index.html'), {
+      query: { window: 'desktop' },
+    })
+  }
+  return true
+}
+
 async function openExternal(value) {
   if (typeof value !== 'string') throw new Error('External URL must be a string')
   let url
@@ -1727,7 +1769,17 @@ async function invokeB(cmd, a) {
   if (cmd === 'mcp_stdio_stop') return mcpStop(a)
   if (cmd === 'download_file') return dlFile(String(a.url || ''))
   if (cmd === 'launch_downloaded') return launchDl(a)
-  if (cmd.startsWith('computer_') || cmd.startsWith('virtual_')) return computerUse.invoke(cmd, a)
+  if (cmd.startsWith('computer_') || cmd.startsWith('virtual_')) {
+    const result = await computerUse.invoke(cmd, a)
+    // Watch the desktop as soon as an agent brings one up.
+    if (cmd === 'virtual_start' && result && result.ok && result.id) {
+      openDesktopWindow(result.id).catch((e) => console.error('[electron] desktop window:', e))
+    }
+    return result
+  }
+  if (cmd === 'open_desktop_window') return openDesktopWindow(a && a.id)
+  if (cmd === 'vnc_start') return vnc.start(a)
+  if (cmd === 'vnc_stop') return vnc.stop(a)
   throw new Error('Electron native command is not implemented: ' + cmd)
 }
 
@@ -1856,6 +1908,7 @@ if (gotLock) {
     // Stop the managed llama-server so it does not outlive the app.
     try { llamacpp.stopServer() } catch {}
     try { computerUse.shutdown() } catch {}
+    try { vnc.shutdown() } catch {}
     freellmapi.stop()
   })
 }

@@ -1179,7 +1179,8 @@ async function executeToolUncached(
   workspaceRoot?: string | null,
   editor?: EditorContext,
   swarm?: SwarmContext,
-  desktop?: ToolDesktop
+  desktop?: ToolDesktop,
+  noVision?: boolean
 ): Promise<ToolResult> {
   const computerInvoke = <T = unknown>(
     command: string,
@@ -1985,6 +1986,11 @@ async function executeToolUncached(
               `Display #${shot.display.index} "${shot.display.label}" origin (${shot.display.bounds.x},${shot.display.bounds.y}).`
             );
           }
+          if (noVision && shot.dataUrl) {
+            lines.push(
+              "(Image omitted: this model cannot process images. The saved screenshot path above can still be opened by other tools or by the user.)"
+            );
+          }
           return {
             ok: true,
             output: lines.join("\n"),
@@ -1999,7 +2005,7 @@ async function executeToolUncached(
                 thumbUrl: shot.thumbUrl,
               },
             },
-            images: shot.dataUrl ? [shot.dataUrl] : undefined,
+            images: shot.dataUrl && !noVision ? [shot.dataUrl] : undefined,
           };
         } catch (e) {
           return {
@@ -2216,7 +2222,8 @@ export async function executeTool(
   workspaceRoot?: string | null,
   editor?: EditorContext,
   swarm?: SwarmContext,
-  desktop?: ToolDesktop
+  desktop?: ToolDesktop,
+  options?: { noVision?: boolean }
 ): Promise<ToolResult> {
   const useCache = CACHEABLE_TOOLS.has(name);
   const mutates = isDestructive(name) || name.startsWith("mcp_");
@@ -2232,7 +2239,7 @@ export async function executeTool(
   if (mutates) clearToolCache();
 
   const run = (async () => {
-    const result = await executeToolUncached(name, args, workspaceRoot, editor, swarm, desktop);
+    const result = await executeToolUncached(name, args, workspaceRoot, editor, swarm, desktop, options?.noVision);
     if (useCache && result.ok) rememberToolResult(key, result);
     if (mutates) clearToolCache();
     return result;

@@ -914,7 +914,9 @@ async function startServer(modelId, options = {}) {
   if (server.proc && server.proc.exitCode === null) await stopServer()
 
   const port = Number(options.port) || DEFAULT_PORT
-  const ctx = Math.min(Number(options.contextLength) || 4096, 32768)
+  // Honour the requested context (the renderer sends the user's local context
+  // setting); llama.cpp handles the model's own limit on top.
+  const ctx = Math.min(Math.max(2048, Number(options.contextLength) || 32768), 262144)
   const threads = Math.max(
     1,
     Math.min(Number(options.threads) || os.cpus().length || 4, 64),
