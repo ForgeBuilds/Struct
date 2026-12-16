@@ -3,7 +3,7 @@
 // to i18n.ts to change it as i did this to maintain the multiple language compatibility and i apologize if its obscure 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { IoAddOutline, IoArrowBack, IoClose, IoExtensionPuzzle} from "react-icons/io5";
+import { IoAddOutline, IoArrowBack, IoClose, IoExtensionPuzzle, IoVideocamOutline} from "react-icons/io5";
 import { useErrorHandler } from "../src/errorContext";
 import { useTranslation } from "../src/i18n";
 import {TbWorldWww} from "react-icons/tb";
@@ -22,6 +22,11 @@ import {
   spotifyRememberedClientId,
 } from "../src/spotify";
 import { connectCalendar, disconnectCalendar, calendarConnectedUser } from "../src/googleCalendar";
+import {
+  connectHiggsfield,
+  disconnectHiggsfield,
+  hasHiggsfieldClientConfig,
+} from "../src/higgsfield";
 import { connectGitHub, disconnectGitHub, githubConnected } from "../src/github";
 import {
   ensureFreeCadMcpServer,
@@ -46,7 +51,7 @@ interface Props {
   onOpenAiSettings?: () => void;
 }
 
-type View = "picker" | "gmail" | "spotify" | "calendar" | "github" | "freecad";
+type View = "picker" | "gmail" | "spotify" | "calendar" | "github" | "freecad" | "higgsfield";
 
 
 export default function PluginsPanel({ isOpen = false, onClose = () => {}, inline = false }: Props) {
@@ -75,6 +80,10 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   const [githubUser, setGithubUser] = useState<string | null>(null);
   const [githubError, setGithubError] = useState("");
   const [githubBusy, setGithubBusy] = useState(false);
+  const [higgsKey, setHiggsKey] = useState("");
+  const [higgsConnected, setHiggsConnected] = useState(false);
+  const [higgsError, setHiggsError] = useState("");
+  const [higgsBusy, setHiggsBusy] = useState(false);
 
   // ── FreeCAD setup state ─────────────────────────────────────────────
   const [freecadState, setFreecadState] = useState<FreeCadStatus | null>(null);
@@ -105,6 +114,8 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
       setCalendarBusy(false);
       setCalendarUser(calendarConnectedUser());
       setGithubUser(githubConnected() ? "Connected" : null);
+      setHiggsConnected(hasHiggsfieldClientConfig());
+      setHiggsError("");
       setSpotifyUser(spotifyConnectedUser());
       setSpotifyPlan(spotifyProduct());
       setSpotifyClientId(spotifyRememberedClientId());
@@ -213,6 +224,14 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
     finally { setGithubBusy(false); }
   };
   const dropGitHub = () => { disconnectGitHub(); setGithubUser(null); setGithubError(""); };
+
+  const submitHiggsfield = async () => {
+    setHiggsError(""); setHiggsBusy(true);
+    try { await connectHiggsfield(higgsKey); setHiggsKey(""); setHiggsConnected(true); }
+    catch (e) { setHiggsError(e instanceof Error ? e.message : String(e)); reportError(e); }
+    finally { setHiggsBusy(false); }
+  };
+  const dropHiggsfield = () => { disconnectHiggsfield(); setHiggsConnected(false); setHiggsError(""); };
 
   const connectFreecad = async () => {
     setFreecadError("");
@@ -339,6 +358,19 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
           </span>
         )}
       </button>
+      <button
+        onClick={() => setView("higgsfield")}
+        className="flex items-center gap-3 rounded-md border-(--border) bg-(--fill-0) px-3 py-2.5 text-left transition hover:bg-(--fill-2) w-50"
+      >
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-(--fill-2)"><IoVideocamOutline size={20} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12.5px] font-medium text-[var(--text-primary)]">Higgsfield</span>
+          <span className="block truncate text-[10.5px] text-[var(--text-muted)]">
+            {higgsConnected ? t("plugins.connected") : t("plugins.higgsfieldBlurb")}
+          </span>
+        </span>
+        {higgsConnected && <span className="text-[9px] text-[var(--success)]">Connected</span>}
+      </button>
       <button onClick  = {()=> alert("Coming Soon")} className = " flex items-center gap-3 rounded-md bg-(--fill-0) px-3 py-2.5 my-3 text-left transition hover:bg-(--fill-2) w-50">
         <IoAddOutline size = {18}/>
         <span className = "block turncare text-[12.5px] font-medium text-[var(--text-primary)]">
@@ -371,6 +403,8 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
       onConnect={() => void submitGmail()}
       onDisconnect={dropGmail}
     />
+  ) : view === "higgsfield" ? (
+    <HiggsfieldSetup apiKey={higgsKey} setApiKey={setHiggsKey} connected={higgsConnected} error={higgsError} busy={higgsBusy} onConnect={() => void submitHiggsfield()} onDisconnect={dropHiggsfield} />
   ) : (
     <SpotifySetup
       clientId={spotifyClientId}
@@ -389,7 +423,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   if (inline) {
     return (
       <div className="flex flex-col gap-3">
-        {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad") && (
+        {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad" || view === "higgsfield") && (
           <button
             onClick={() => setView("picker")}
             className="flex w-fit items-center gap-1.5 rounded-md px-2 py-1 -ml-2 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
@@ -408,7 +442,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
       {/* Header */}
       <div className="flex items-center justify-between border-b border-(--border) px-5 py-4">
         <div className="flex items-center gap-2">
-          {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad") ? (
+          {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad" || view === "higgsfield") ? (
             <button
               onClick={() => setView("picker")}
               aria-label={t("plugins.backToPlugins")}
@@ -421,7 +455,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
           )}
           <div>
             <h2 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-              {view === "gmail" ? "Gmail" : view === "spotify" ? "Spotify" : view === "calendar" ? "Google Calendar" : view === "github" ? "GitHub" : view === "freecad" ? "FreeCAD" : t("plugins.title")}
+              {view === "gmail" ? "Gmail" : view === "spotify" ? "Spotify" : view === "calendar" ? "Google Calendar" : view === "github" ? "GitHub" : view === "freecad" ? "FreeCAD" : view === "higgsfield" ? "Higgsfield" : t("plugins.title")}
             </h2>
             <p className="m-0 text-[11.5px] text-[var(--text-muted)]">
               {view === "gmail"
@@ -440,7 +474,11 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
                     ? freecadServerOn
                       ? t("plugins.freecadHeaderConnected")
                       : t("plugins.freecadHeaderDisconnected")
-                    : t("plugins.connectExternal")}
+                    : view === "higgsfield"
+                      ? higgsConnected
+                        ? t("plugins.higgsfieldCapability")
+                        : t("plugins.connectHiggsfield")
+                      : t("plugins.connectExternal")}
             </p>
           </div>
         </div>
@@ -465,7 +503,9 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
               ? t("plugins.spotifyFooter")
               : view === "freecad"
                 ? t("plugins.freecadFooter")
-                : t("plugins.moreSoon")}
+                : view === "higgsfield"
+                  ? t("plugins.higgsfieldFooter")
+                  : t("plugins.moreSoon")}
         </span>
         <button
           onClick={() => onClose()}
@@ -775,6 +815,72 @@ function SpotifySetup(p: SpotifySetupProps) {
             className="flex items-center justify-center gap-1.5 rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50"
           >
             {p.busy ? t("plugins.waitingBrowser") : t("plugins.connectSpotifyButton")}
+          </button>
+        </>
+      )}
+      {p.error && (
+        <div className="rounded-md border border-(--danger) px-2.5 py-2 text-[11px] leading-4 text-[var(--danger)]">
+          {p.error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface HiggsfieldSetupProps { apiKey: string; setApiKey: (v: string) => void; connected: boolean; error: string; busy: boolean; onConnect: () => void; onDisconnect: () => void; }
+
+/**
+ * Higgsfield setup: paste an API key from the Higgsfield console
+ * (https://open.higgsfield.ai) → the agent can generate images/videos,
+ * billed to the Higgsfield USD balance. No OAuth — the key is the credential.
+ */
+function HiggsfieldSetup(p: HiggsfieldSetupProps) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="m-0 text-[11px] leading-4 text-[var(--text-muted)]">
+        {t("plugins.higgsfieldHelp")}{" "}
+        <button
+          type="button"
+          onClick={() => window.neoDesktop?.openExternal("https://open.higgsfield.ai")}
+          className="text-[var(--accent)] underline underline-offset-2"
+        >
+          open.higgsfield.ai
+        </button>
+      </p>
+      {p.connected ? (
+        <div className="flex items-center gap-2 rounded-md border border-(--border) bg-(--fill-1) px-3 py-2.5">
+          <span className="flex-1 text-[12px]">
+            {t("plugins.higgsfieldCapability")}
+            <span className="block text-[10.5px] text-[var(--success)]">{t("plugins.connected")}</span>
+          </span>
+          <button
+            onClick={p.onDisconnect}
+            className="shrink-0 rounded border border-(--border-strong) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-red-500/10 hover:text-[var(--danger)]"
+          >
+            {t("plugins.disconnect")}
+          </button>
+        </div>
+      ) : (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">{t("plugins.higgsfieldApiKey")}</span>
+            <input
+              type="password"
+              value={p.apiKey}
+              onChange={(e) => p.setApiKey(e.target.value)}
+              placeholder="hf_…"
+              autoComplete="off"
+              spellCheck={false}
+              className={GMAIL_INPUT}
+            />
+          </label>
+          <button
+            onClick={p.onConnect}
+            disabled={p.busy}
+            className="rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50"
+          >
+            {p.busy ? t("plugins.connecting") : t("plugins.connectHiggsfieldButton")}
           </button>
         </>
       )}

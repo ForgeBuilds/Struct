@@ -81,6 +81,8 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
   const [runtime, setRuntime] = useState<llama.LlamaCppRuntimeStatus | null>(null);
   const [server, setServer] = useState<llama.LlamaCppServerStatus | null>(null);
   const [installed, setInstalled] = useState<llama.LlamaCppLocalModel[]>([]);
+  const [scanned, setScanned] = useState<llama.ScannedLocalModel[] | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [loading, setLoading] = useState(native);
 
   const [error, setError] = useState<string | null>(null);
@@ -119,6 +121,17 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
     setInstalled(local);
   }, []);
 
+  const runScan = useCallback(async () => {
+    setScanning(true);
+    try {
+      setScanned(await llama.scanSystemModels());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!native) return;
     // Deferred so the fetch's setState calls never run synchronously inside
@@ -130,6 +143,15 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
       })
       .finally(() => setLoading(false));
   }, [native, refresh]);
+
+  // Auto-scan the system once on open so already-downloaded models show up
+  // without a manual step (the Scan button re-runs it).
+  useEffect(() => {
+    if (!native) return;
+    // Deferred like the refresh effect above so setState never runs
+    // synchronously inside the effect body.
+    void Promise.resolve().then(runScan);
+  }, [native, runScan]);
 
   useEffect(() => {
     if (!native) return;
@@ -230,6 +252,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
         fileName: file.name,
         size: file.size,
         sha256: file.sha256,
+        shards: file.shards,
       });
       await refresh();
       flashSuccess(t("localModels.downloaded", { name: entry.name }));
@@ -261,6 +284,22 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
     } else {
       // The parent closes this browser (and the settings panel) on success.
       flashSuccess(t("localModels.nowServing", { name: model.displayName }));
+      await refresh();
+    }
+  };
+
+  const handleScanUse = async (entry: llama.ScannedLocalModel) => {
+    setBusyModelId(entry.id);
+    setError(null);
+    const message =
+      entry.source === "ollama" && entry.modelName
+        ? await onSelectModel({ provider: "ollama", model: entry.modelName })
+        : await onSelectModel({ provider: "llamacpp", modelId: entry.path });
+    setBusyModelId(null);
+    if (message) {
+      setError(message);
+    } else {
+      flashSuccess(t("localModels.nowServing", { name: entry.displayName }));
       await refresh();
     }
   };
@@ -346,6 +385,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
         fileName: repoFile.name,
         size: repoFile.size,
         sha256: repoFile.sha256,
+        shards: repoFile.shards,
       });
       await refresh();
       flashSuccess(t("localModels.downloaded", { name: repoFile.name.split("/").at(-1) ?? repo }));
@@ -619,6 +659,7 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                         </div>
                         <div className="text-[9.5px] text-[var(--text-muted)]">
                           {model.quant ?? "GGUF"} · {llama.formatBytes(model.size)}
+                          {model.shardCount ? ` · split ×${model.shardCount}` : ""}
                           {entry ? ` · ${entry.publisher}` : ""}
                         </div>
                       </div>
@@ -644,6 +685,107 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                       >
                         <IoTrash size={12} />
                       </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* On this system (scanned: Ollama store, LM Studio, HF cache, user folders) */}
+          <section>
+            <div className="mb-2.5 flex items-center justify-between">
+              <h3 className="m-0 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                <IoCube size={13} />
+                {t("localModels.onSystem")}
+                {scanned && (
+                  <span className="rounded-sm bg-(--fill-2) px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                    {scanned.length}
+                  </span>
+                )}
+              </h3>
+              <button
+                type="button"
+                onClick={() => void runScan()}
+                disabled={scanning}
+                className="rounded-md bg-(--fill-1) px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-60"
+              >
+                {scanning ? t("localModels.scanningSystem") : t("localModels.scanSystem")}
+              </button>
+            </div>
+            <p className="m-0 mb-2 text-[10px] leading-4 text-[var(--text-faint)]">
+              {t("localModels.scannedHint")}
+            </p>
+            {scanning && scanned === null ? (
+              <p className="rounded-lg border border-dashed border-(--border) px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
+                {t("localModels.scanningSystem")}
+              </p>
+            ) : scanned && scanned.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-(--border) px-3 py-4 text-center text-[10.5px] text-[var(--text-muted)]">
+                {t("localModels.emptyScanned")}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {(scanned ?? []).map((entry) => {
+                  const isActive = server?.running && server.modelId === entry.path;
+                  const busy = busyModelId === entry.id;
+                  const sourceLabel =
+                    entry.source === "ollama"
+                      ? "Ollama"
+                      : entry.source === "lmstudio"
+                        ? "LM Studio"
+                        : entry.source === "huggingface"
+                          ? "HF cache"
+                          : entry.source === "managed"
+                            ? "Struct"
+                            : "File";
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`flex items-center gap-2.5 rounded-lg px-3 py-2 transition ${
+                        isActive
+                          ? "border-(--border-strong) bg-(--fill-2)"
+                          : "border-(--border) bg-(--fill-1)"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11.5px] font-medium" title={entry.path}>
+                          {entry.modelName ?? entry.displayName}
+                        </div>
+                        <div className="text-[9.5px] text-[var(--text-muted)]">
+                          {sourceLabel} · {entry.quant ?? "GGUF"}
+                          {entry.shardCount ? ` · split ×${entry.shardCount}` : ""} ·{" "}
+                          {llama.formatBytes(entry.size)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleScanUse(entry)}
+                        disabled={busy || isActive}
+                        className={`shrink-0 rounded-md px-2.5 py-1.5 text-[10px] font-semibold transition disabled:opacity-60 ${
+                          isActive
+                            ? "bg-emerald-500/10 text-[var(--success)]"
+                            : "bg-(--accent) text-(--on-accent) hover:opacity-90"
+                        }`}
+                      >
+                        {isActive ? t("localModels.inUse") : busy ? t("localModels.startingModel") : t("localModels.use")}
+                      </button>
+                      {entry.source === "managed" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleDelete({
+                              id: entry.fileName,
+                              displayName: entry.displayName,
+                            } as unknown as llama.LlamaCppLocalModel)
+                          }
+                          disabled={isActive}
+                          aria-label={t("localModels.deleteModel", { name: entry.displayName })}
+                          className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-red-500/10 hover:text-[var(--danger)] disabled:opacity-30"
+                        >
+                          <IoTrash size={12} />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -755,6 +897,11 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                 {repo && !repoFiles && (
                   <p className="mt-2 mb-0 text-[10px] text-[var(--text-muted)]">{t("localModels.loadingFiles")}</p>
                 )}
+                {repo && repoFiles && repoFiles.files.length === 0 && (
+                  <p className="mt-2 mb-0 text-[10px] leading-4 text-[var(--text-muted)]">
+                    {t("localModels.noGgufFiles")}
+                  </p>
+                )}
 
                 {repo && repoFiles && repoFile && (
                   <div className="mt-2.5 border-t border-(--border) pt-2.5">
@@ -767,12 +914,13 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                         const next = repoFiles.files.find((file) => file.name === event.target.value);
                         if (next) handlePickRepoFile(next);
                       }}
-                      className="w-full rounded-md bg-[var(--bg-panel)] px-2 py-1.5 text-[10.5px] outline-none"
+                      className="ui-select w-full text-[10.5px]"
                     >
                       {repoFiles.files.map((file) => (
                         <option key={file.name} value={file.name}>
                           {file.quant ?? "GGUF"} · {file.name.split("/").at(-1)} ·{" "}
                           {llama.formatBytes(file.size)}
+                          {file.shardCount ? ` · split ×${file.shardCount}` : ""}
                         </option>
                       ))}
                     </select>

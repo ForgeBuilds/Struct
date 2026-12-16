@@ -58,6 +58,11 @@ import UpdateNotification from "../components/UpdateNotification";
 import QNA, { type QnaAnswer, type QnaQuestion } from "./utils/QNA";
 import AIComposer from "./components/ui/ai-prompt-composer";
 import BrowserPreview from "./components/BrowserPreview";
+import MediaEditor from "./components/MediaEditor";
+import {
+  getMediaEditorApi,
+  subscribeMediaEditorOpen,
+} from "./mediaEditorState";
 import { normalizeBrowserPreviewUrl, type BrowserPreviewTab } from "./browserPreview";
 import {
   buildAttachmentContext,
@@ -597,7 +602,7 @@ export default function App() {
   };
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
   const [activeEditorPath, setActiveEditorPath] = useState<string | null>(null);
-  const [mainView, setMainView] = useState<"chat" | "browser">("chat");
+  const [mainView, setMainView] = useState<"chat" | "browser" | "media">("chat");
   const [browserTabs, setBrowserTabs] = useState<BrowserPreviewTab[]>([]);
   const [activeBrowserTabId, setActiveBrowserTabId] = useState<string | null>(null);
   const openBrowserPreview = useCallback((input: string) => {
@@ -621,6 +626,18 @@ export default function App() {
     }
     if (next.length === 0) setMainView("chat");
   }, [activeBrowserTabId, browserTabs]);
+
+  // Agent (media_editor_open) asks to show the media editor: switch views
+  // only when nothing is already open in it (never yank mid-edit).
+  useEffect(
+    () =>
+      subscribeMediaEditorOpen(() => {
+        if (!getMediaEditorApi()?.getState()) setMainView("media");
+      }),
+    [],
+  );
+  const [dismissedReplyIdx, setDismissedReplyIdx] = useState<number | null>(null);
+
   // --- UI settings (Settings tab) ---
   const [uiSettings, setUiSettings] = useState<UiSettings>(DEFAULT_UI_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -3296,6 +3313,19 @@ const handleAnimationComplete = () => {
                 >
                   Browser{browserTabs.length ? ` · ${browserTabs.length}` : ""}
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={mainView === "media"}
+                  onClick={() => setMainView("media")}
+                  title="Media editor"
+                  className={`rounded px-2 py-1 text-[10.5px] transition ${
+                    mainView === "media"
+                      ? "bg-(--fill-2) text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Media
+                </button>
               </div>
               <button
                 type="button"
@@ -3362,6 +3392,12 @@ const handleAnimationComplete = () => {
               </div>
             </div>
 
+            {/* Editor stays mounted (hidden) across view switches so an
+                in-progress edit — doc, adjustments, strokes, trim, pan,
+                undo history — survives a trip to Chat and back. */}
+            <div className={mainView === "media" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+              <MediaEditor visible={mainView === "media"} />
+            </div>
             <BrowserPreview
               visible={mainView === "browser"}
               tabs={browserTabs}
@@ -3629,8 +3665,86 @@ const handleAnimationComplete = () => {
                 </div>
               </div>
             )}
+            </>
+            )}
+            {/* Single shared composer: docks under Chat and Media (the
+                Media editor shows it as its prompt dock, with a
+                media-aware placeholder). Hidden only in Browser view. */}
+            {mainView !== "browser" && (
             <div className="relative z-20 shrink-0 px-5 pb-3 pt-2">
-              <div className="mx-auto w-full max-w-3xl">
+              <div className="relative mx-auto w-full max-w-3xl">
+                      {/* Agent reply peek while in the Media editor: latest
+                          assistant message + recent tool activity, floating
+                          above the dock so the canvas stays unobstructed.
+                          Dismissing is per-message; a new reply reopens it. */}
+                      {mainView === "media" &&
+                        (() => {
+                          let lastIdx = -1;
+                          for (let i = messages.length - 1; i >= 0; i--) {
+                            if (messages[i].role === "assistant") {
+                              lastIdx = i;
+                              break;
+                            }
+                          }
+                          const lastText = lastIdx >= 0 ? (messages[lastIdx].content || "").trim() : "";
+                          if ((!isLoading && !lastText) || dismissedReplyIdx === lastIdx) return null;
+                          const acts = activities.filter((a) => a.messageIndex === lastIdx).slice(-3);
+                          return (
+                            <div
+                              aria-label="Agent reply"
+                              className="absolute bottom-full left-0 z-30 mb-2 w-[min(430px,92%)] rounded-xl border border-(--border-strong) bg-(--bg-elevated)/90 p-3 shadow-2xl backdrop-blur"
+                            >
+                              <div className="mb-1.5 flex items-center gap-1.5">
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${isLoading ? "animate-pulse bg-emerald-400" : "bg-emerald-500/70"}`}
+                                />
+                                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                                  {isLoading ? "Agent working" : "Agent reply"}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label="View reply in Chat"
+                                  onClick={() => setMainView("chat")}
+                                  className="ml-auto rounded px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                                >
+                                  View in Chat
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss reply"
+                                  onClick={() => setDismissedReplyIdx(lastIdx)}
+                                  className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              {acts.length > 0 && (
+                                <div className="mb-1.5 flex flex-col gap-0.5">
+                                  {acts.map((a) => (
+                                    <div key={a.id} className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                                      <span
+                                        className={`h-1 w-1 rounded-full ${
+                                          a.status === "done"
+                                            ? "bg-emerald-400"
+                                            : a.status === "error"
+                                              ? "bg-red-400"
+                                              : a.status === "running"
+                                                ? "animate-pulse bg-amber-400"
+                                                : "bg-zinc-400"
+                                        }`}
+                                      />
+                                      <span className="font-mono">{a.tool}</span>
+                                      <span>{a.status}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-secondary)]">
+                                {lastText || "Working…"}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       <div className="mb-1.5 flex items-center gap-1.5 px-1">
                   {activeEditorPath ? (
                     <span
@@ -3660,7 +3774,7 @@ const handleAnimationComplete = () => {
                     />
                     <select
                       aria-label={t("app.toolAllowance")}
-                      className="max-w-[145px] cursor-pointer appearance-none bg-transparent outline-none"
+                      className="ui-select-ghost max-w-[145px]"
                       value={settings.toolAllowance ?? "all"}
                       onChange={(event) => {
                         const value = event.currentTarget.value;
@@ -3673,7 +3787,7 @@ const handleAnimationComplete = () => {
                       <option value="read-only">{t("app.toolReadOnly")}</option>
                       <option value="none">{t("app.toolNone")}</option>
                     </select>
-                    <span aria-hidden className="text-[9px] opacity-60">▼</span>
+
                   </label>
                 </div>
                       <AIComposer
@@ -3701,9 +3815,11 @@ const handleAnimationComplete = () => {
                   onTranscribe={transcribeRecording}
                   onStop={stopChat}
                   placeholder={
-                    settings.apiKey || !spec.needsAuth
-                      ? t("app.placeholderWithKey")
-                      : t("app.placeholderNoKey")
+                    mainView === "media"
+                      ? "Ask the agent to edit this — it can see the editor (snapshot)…"
+                      : settings.apiKey || !spec.needsAuth
+                        ? t("app.placeholderWithKey")
+                        : t("app.placeholderNoKey")
                   }
                   models={promptModels}
                   defaultModel={`${settings.provider}:${settings.model}`}
@@ -3717,7 +3833,6 @@ const handleAnimationComplete = () => {
                 </div>
               </div>
             </div>
-            </>
             )}
           </main>
         </div>

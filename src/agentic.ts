@@ -9,13 +9,18 @@ import {
   downloadToWorkspace,
   fetchAsDataUrl,
   hasHiggsfieldClientConfig,
-  HIGGSFIELD_MODELS,
   jobStatus,
   submitGeneration,
   waitForJob,
   type HiggsfieldJob,
   type HiggsfieldModelId,
 } from "./higgsfield";
+import {
+  getMediaEditorApi,
+  requestOpenMediaEditor,
+  type MediaEditorOps,
+  type MediaEditorState,
+} from "./mediaEditorState";
 import { githubCreateIssue, githubIssues, githubRepos } from "./github";
 import type { QnaAnswer, QnaOption, QnaQuestion } from "./utils/QNA";
 import {
@@ -79,6 +84,10 @@ export type ToolName =
   | "media_frame"
   | "media_trim"
   | "media_convert"
+  | "media_editor_open"
+  | "media_editor_snapshot"
+  | "media_editor_apply"
+  | "desktop_show_viewer"
   | "ask_user";
 
 export interface ToolCall {
@@ -229,6 +238,10 @@ const TOOL_NAME_SET = new Set<string>([
   "media_frame",
   "media_trim",
   "media_convert",
+  "media_editor_open",
+  "media_editor_snapshot",
+  "media_editor_apply",
+  "desktop_show_viewer",
 ]);
 
 export function isToolName(name: string): name is ToolName {
@@ -753,7 +766,7 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         prompt: { type: "string", description: "Motion/scene description for the video." },
         image_url: { type: "string", description: "Public http(s) URL of a still image to animate (image-to-video). Omit for text-to-video." },
         model: { type: "string", enum: ["kling-pro-t2v", "kling-pro-i2v", "kling-std-i2v"], description: "Kling variant (default kling-pro-t2v, or kling-pro-i2v when image_url is given)." },
-        duration: { type: "integer", enum: [5, 10], description: "Clip length in seconds (default 5)." },
+        duration: { type: "integer", description: "Clip length in seconds: 5 or 10 (default 5)." },
         negative_prompt: { type: "string", description: "What to avoid in the video." },
         wait_secs: { type: "integer", description: "Seconds to wait for completion before returning a still-running request_id (default 300)." },
       },
@@ -820,6 +833,73 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         out: { type: "string", description: "Optional output path." },
       },
       required: ["path", "format"],
+    },
+  },
+  media_editor_open: {
+    description:
+      "Open an image or video file in Struct's in-app Media Editor (the Media tab) so the user — and you — can edit it there: canvas adjustments/crop/brush/text for images, filmstrip scrub + trim for videos. Returns the opened state and a snapshot image. After opening, use media_editor_snapshot to see it and media_editor_apply to edit.",
+    parameters: {
+      type: "object",
+      properties: { path: { type: "string", description: "Path to an image or video file." } },
+      required: ["path"],
+    },
+  },
+  media_editor_snapshot: {
+    description:
+      "See what is currently open in the Media Editor and what edits it already has (the user may have edited by hand). Returns the full editor state as JSON plus a rendered snapshot image (canvas or current video frame) for vision models. Call this before editing, and again after every media_editor_apply to verify your edit landed correctly.",
+    parameters: { type: "object", properties: {}, required: [] },
+  },
+  media_editor_apply: {
+    description:
+      "Apply edits to whatever is open in the Media Editor, then return the new state with a fresh snapshot image so you can verify. Image: adjustments {brightness,contrast,saturation (0-300, 100=neutral), blur (px), grayscale (0-100)} or flat fields of the same names, rotation (0/90/180/270), flip_h/flip_v, crop {x,y,width,height} as 0..1 fractions of the image (or null to clear), resize_width (export px), add_text {text,x,y,size,color} and add_stroke {color,size,points:[{x,y}]} with 0..1 fraction coordinates, clear_strokes/clear_texts, reset, undo. Video: trim_start_secs, trim_end_secs, seek_secs. export_file:true writes the result to a NEW file (<name>.edited… / <name>.trimmed.mp4) without overwriting the source. Image: vignette (0-100 edge darkening), sepia/invert adjustments, brush opacity via add_stroke.opacity. Video: adjustments are baked into exports; loop, volume (0..1), and extract_frame (saves a JPEG of the playhead frame next to the video).",
+    parameters: {
+      type: "object",
+      properties: {
+        adjustments: { type: "object", description: "Image adjustments: brightness/contrast/saturation 0-300 (100 neutral), blur px, grayscale 0-100." },
+        brightness: { type: "number", description: "Flat shortcut for adjustments.brightness." },
+        contrast: { type: "number", description: "Flat shortcut for adjustments.contrast." },
+        saturation: { type: "number", description: "Flat shortcut for adjustments.saturation." },
+        blur: { type: "number", description: "Flat shortcut for adjustments.blur (px)." },
+        grayscale: { type: "number", description: "Flat shortcut for adjustments.grayscale (0-100)." },
+        hue: { type: "number", description: "Flat shortcut for adjustments.hue (-180..180 degrees)." },
+        sepia: { type: "number", description: "Flat shortcut for adjustments.sepia (0-100)." },
+        invert: { type: "number", description: "Flat shortcut for adjustments.invert (0-100)." },
+        vignette: { type: "number", description: "Image vignette 0-100 (edge darkening)." },
+        loop: { type: "boolean", description: "Video: loop playback on/off." },
+        volume: { type: "number", description: "Video: volume 0..1." },
+        offset: { type: "object", description: "View pan offset in px {x, y} (where the media sits in its stage; dragging in the UI updates this). Double-clicking the media re-centers." },
+        extract_frame: { type: "boolean", description: "Video: save the playhead frame as JPEG next to the video; reported as exportedPath." },
+        export_speed: { type: "number", description: "Video: export speed multiplier 0.5-2 (baked into export_file)." },
+        caption_text: { type: "string", description: "Video: caption text burned into exports (with caption_enabled)." },
+        caption_enabled: { type: "boolean", description: "Video: enable the burned-in caption on export." },
+        rotation: { type: "number", description: "Rotation in degrees (snapped to 0/90/180/270)." },
+        flip_h: { type: "boolean", description: "Mirror horizontally." },
+        flip_v: { type: "boolean", description: "Mirror vertically." },
+        crop: { type: "object", description: "{x,y,width,height} as 0..1 fractions of the image, or null to clear crop." },
+        resize_width: { type: "integer", description: "Export width in px (omit/null = source width)." },
+        add_text: { type: "object", description: "{text, x, y (0..1 fractions), size (fraction of width), color}." },
+        add_stroke: { type: "object", description: "{color, size (fraction of width), points: [{x,y}...] 0..1 fractions}." },
+        clear_strokes: { type: "boolean" },
+        clear_texts: { type: "boolean" },
+        reset: { type: "boolean", description: "Reset all edits to the source." },
+        undo: { type: "boolean", description: "Undo the last editor change." },
+        trim_start_secs: { type: "number", description: "Video trim start." },
+        trim_end_secs: { type: "number", description: "Video trim end." },
+        seek_secs: { type: "number", description: "Video playhead position (returns that frame)." },
+        export_file: { type: "boolean", description: "Also write the edited result to a new file next to the source." },
+      },
+      required: [],
+    },
+  },
+  desktop_show_viewer: {
+    description:
+      "Open (or focus) the live virtual-desktop viewer window so the user can watch the agents' isolated desktops. The viewer does NOT open automatically when a virtual desktop starts — call this when the user asked to watch/sees the work, or when you are about to drive GUI apps and the user plausibly wants to follow along. With display (e.g. ':90'), focuses that desktop's tab.",
+    parameters: {
+      type: "object",
+      properties: {
+        display: { type: "string", description: "Optional virtual display id to focus, e.g. ':90'." },
+      },
+      required: [],
     },
   },
   ask_user: {
@@ -1484,6 +1564,84 @@ async function executeToolUncached(
       '(e.g. `wmctrl -l` lists windows, `xdotool search --name "<title>" windowclose` closes a window by title). ' +
       "If the task truly requires pointing at something visual, tell the user this model is text-only and a vision model is needed.",
   };
+
+  /* ── Shared helpers for the media tools ──────────────────────────────── */
+  const shQuote = (p: string) => `'${p.replace(/'/g, `'\\''`)}'`;
+  const runShell = async (
+    command: string,
+    timeoutSecs = 300,
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+    const res = await invoke<Record<string, unknown>>("run_command", {
+      command,
+      cwd: workspaceRoot ?? null,
+      timeoutSecs,
+      background: false,
+    });
+    return {
+      exitCode: typeof res.exitCode === "number" ? res.exitCode : -1,
+      stdout: typeof res.stdout === "string" ? res.stdout : "",
+      stderr: typeof res.stderr === "string" ? res.stderr : "",
+    };
+  };
+  const ffmpegMissing = (r: { exitCode: number; stdout: string; stderr: string }) =>
+    r.exitCode !== 0 && /command not found|No such file or directory/i.test(`${r.stdout}\n${r.stderr}`);
+  /** Download a finished Higgsfield job into the workspace and build its result. */
+  const finishHiggsfieldJob = async (job: HiggsfieldJob): Promise<ToolResult> => {
+    if (job.status === "failed" || job.status === "nsfw" || job.status === "canceled") {
+      return {
+        ok: false,
+        output: `Higgsfield generation ${job.status} (request ${job.requestId})${job.error ? `: ${job.error}` : ""}. Failed generations are not billed.`,
+        data: { higgsfield: job },
+      };
+    }
+    if (job.status !== "completed") {
+      return {
+        ok: true,
+        output:
+          `Higgsfield generation still ${job.status} (request ${job.requestId}). ` +
+          "Call higgsfield_job_status with this request_id later to collect the result — outputs expire, so check back within a few hours.",
+        data: { higgsfield: job },
+      };
+    }
+    const lines: string[] = [
+      `Higgsfield ${job.kind} ready (request ${job.requestId}, model ${job.model}).`,
+    ];
+    let images: string[] | undefined;
+    if (job.kind === "image" && job.imageUrls.length) {
+      const saved: string[] = [];
+      for (let i = 0; i < job.imageUrls.length; i++) {
+        saved.push(await downloadToWorkspace(job.imageUrls[i], workspaceRoot, `higgsfield-img-${i}`));
+      }
+      lines.push(`Saved to: ${saved.join(", ")}`);
+      lines.push(`Remote URL(s): ${job.imageUrls.join(", ")}`);
+      // Surface the result in the Media Editor so the user (and you, via
+      // snapshot) can immediately keep editing it.
+      requestOpenMediaEditor(saved[0]);
+      lines.push("Opened the result in the Media Editor — snapshot/apply tools can keep editing it.");
+      if (!noVision) {
+        const dataUrl = (await fetchAsDataUrl(job.imageUrls[0])) ?? undefined;
+        if (dataUrl) images = [dataUrl];
+      }
+    } else if (job.kind === "video" && job.videoUrl) {
+      const saved = await downloadToWorkspace(job.videoUrl, workspaceRoot, "higgsfield-video");
+      lines.push(`Saved to: ${saved}`, `Remote URL: ${job.videoUrl}`);
+      requestOpenMediaEditor(saved);
+      lines.push("Opened the result in the Media Editor — snapshot/apply tools can keep editing it.");
+    } else {
+      lines.push("Completed but the API returned no output URL — check the request in the Higgsfield console.");
+    }
+    if (job.expiresAt) lines.push(`Remote URLs expire at ${job.expiresAt} (local copy is permanent).`);
+    return { ok: true, output: lines.join("\n"), data: { higgsfield: job }, images };
+  };
+  const higgsfieldNotConnected = (): ToolResult => ({
+    ok: false,
+    output:
+      "Higgsfield is not connected. Tell the user to open Settings → PlugIns → Higgsfield, paste an API key from https://open.higgsfield.ai (top up the balance first — minimum $5), and connect. Do not retry until they confirm.",
+  });
+  const summarizeMediaState = (s: MediaEditorState): string =>
+    s.kind === "image"
+      ? `Image ${s.width}x${s.height}, adjustments=${JSON.stringify(s.adjustments)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, crop=${s.crop ? JSON.stringify(s.crop) : "none"}, resizeWidth=${s.resizeWidth ?? "source"}, offset=${JSON.stringify(s.offset)}, brushStrokes=${s.strokes.length}, texts=${s.texts.length}`
+      : `Video ${s.width ?? "?"}x${s.height ?? "?"} duration=${s.durationSecs.toFixed(2)}s, trim=${s.trimStartSecs.toFixed(2)}s..${s.trimEndSecs.toFixed(2)}s, playhead=${s.currentSecs.toFixed(2)}s, offset=${JSON.stringify(s.offset)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, exportSpeed=${s.exportSpeed}, caption=${s.captionEnabled ? JSON.stringify(s.captionText) : "off"}`;
 
   if (name === "open_browser_preview") {
     const url = typeof args.url === "string" ? args.url.trim() : "";
@@ -2206,6 +2364,373 @@ async function executeToolUncached(
           const issue = await githubCreateIssue(String(args.owner ?? ""), String(args.repo ?? ""), String(args.title ?? ""), String(args.body ?? ""));
           return { ok: true, output: `Created GitHub issue #${issue.number}: ${issue.html_url}` };
         } catch (e) { return { ok: false, output: `GitHub issue creation failed: ${e instanceof Error ? e.message : String(e)}` }; }
+      }
+      case "higgsfield_generate_image": {
+        if (!hasHiggsfieldClientConfig()) return higgsfieldNotConnected();
+        const prompt = String(args.prompt ?? "").trim();
+        if (!prompt) return { ok: false, output: "A prompt is required." };
+        try {
+          const params: Record<string, unknown> = { prompt };
+          if (typeof args.aspect_ratio === "string" && args.aspect_ratio) params.aspect_ratio = args.aspect_ratio;
+          if (args.resolution === "2K" || args.resolution === "4K") params.resolution = args.resolution;
+          const n = Math.round(Number(args.num_images) || 1);
+          if (n > 1) params.num_images = Math.min(4, n);
+          const submitted = await submitGeneration("soul", params);
+          const waitMs = Math.max(0, Math.min(600, Math.round(Number(args.wait_secs) || 180))) * 1000;
+          const job = waitMs > 0 ? await waitForJob(submitted.requestId, { timeoutMs: waitMs }) : submitted;
+          return await finishHiggsfieldJob(job);
+        } catch (e) {
+          return { ok: false, output: `Higgsfield image generation failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "higgsfield_generate_video": {
+        if (!hasHiggsfieldClientConfig()) return higgsfieldNotConnected();
+        const prompt = String(args.prompt ?? "").trim();
+        if (!prompt) return { ok: false, output: "A prompt is required." };
+        const imageUrl = typeof args.image_url === "string" ? args.image_url.trim() : "";
+        let model: HiggsfieldModelId =
+          args.model === "kling-pro-i2v" || args.model === "kling-std-i2v" || args.model === "kling-pro-t2v"
+            ? args.model
+            : imageUrl
+              ? "kling-pro-i2v"
+              : "kling-pro-t2v";
+        if (imageUrl && model === "kling-pro-t2v") model = "kling-pro-i2v";
+        if (model.endsWith("-i2v") && !imageUrl) {
+          return { ok: false, output: `Model ${model} is image-to-video and needs image_url (a public http(s) image URL). Pass image_url, or use model "kling-pro-t2v" for text-to-video.` };
+        }
+        if (imageUrl && !/^https?:\/\//i.test(imageUrl) && !imageUrl.startsWith("data:")) {
+          return { ok: false, output: "image_url must be a public http(s) URL (Higgsfield fetches it server-side; local file paths do not work). Host the image or use text-to-video." };
+        }
+        try {
+          const params: Record<string, unknown> = { prompt };
+          if (imageUrl) params.image_url = imageUrl;
+          if (args.duration === 5 || args.duration === 10) params.duration = args.duration;
+          if (typeof args.negative_prompt === "string" && args.negative_prompt.trim()) {
+            params.negative_prompt = args.negative_prompt.trim();
+          }
+          const submitted = await submitGeneration(model, params);
+          const waitMs = Math.max(0, Math.min(900, Math.round(Number(args.wait_secs) || 300))) * 1000;
+          const job = waitMs > 0 ? await waitForJob(submitted.requestId, { timeoutMs: waitMs }) : submitted;
+          return await finishHiggsfieldJob(job);
+        } catch (e) {
+          return { ok: false, output: `Higgsfield video generation failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "higgsfield_job_status": {
+        if (!hasHiggsfieldClientConfig()) return higgsfieldNotConnected();
+        const requestId = String(args.request_id ?? "").trim();
+        if (!requestId) return { ok: false, output: "request_id is required." };
+        try {
+          const waitMs = Math.max(0, Math.min(600, Math.round(Number(args.wait_secs) || 0))) * 1000;
+          const job =
+            waitMs > 0 ? await waitForJob(requestId, { timeoutMs: waitMs }) : await jobStatus(requestId);
+          return await finishHiggsfieldJob(job);
+        } catch (e) {
+          return { ok: false, output: `Higgsfield job check failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_probe": {
+        const path = String(args.path ?? "").trim();
+        if (!path) return { ok: false, output: "A media file path is required." };
+        const resolved = resolveFsPath(path, workspaceRoot);
+        try {
+          const res = await runShell(
+            `ffprobe -v error -show_entries format=duration,size,bit_rate:stream=codec_type,codec_name,width,height,r_avg_frame_rate -of json ${shQuote(resolved)}`,
+            30,
+          );
+          if (ffmpegMissing(res)) {
+            return { ok: false, output: "ffprobe/ffmpeg is not installed on this machine. Install it (e.g. `sudo apt install ffmpeg`) to use the media tools." };
+          }
+          if (res.exitCode !== 0) {
+            return { ok: false, output: `Probe failed for ${resolved}:\n${(res.stderr || res.stdout).slice(0, 2000)}` };
+          }
+          let parsed: { format?: { duration?: string; size?: string; bit_rate?: string }; streams?: Array<Record<string, unknown>> } = {};
+          try {
+            parsed = JSON.parse(res.stdout) as typeof parsed;
+          } catch {
+            return { ok: true, output: res.stdout.slice(0, 4000), data: { path: resolved } };
+          }
+          const lines: string[] = [`File: ${resolved}`];
+          const f = parsed.format ?? {};
+          if (f.duration) lines.push(`Duration: ${Number(f.duration).toFixed(2)}s`);
+          if (f.size) lines.push(`Size: ${f.size} bytes`);
+          if (f.bit_rate) lines.push(`Bitrate: ${f.bit_rate} bps`);
+          for (const s of parsed.streams ?? []) {
+            const dims = s.width && s.height ? ` ${s.width}x${s.height}` : "";
+            const fps = typeof s.r_avg_frame_rate === "string" && s.r_avg_frame_rate !== "0/0" ? ` @${s.r_avg_frame_rate}fps` : "";
+            lines.push(`Stream: ${String(s.codec_type ?? "?")} ${String(s.codec_name ?? "?")}${dims}${fps}`);
+          }
+          return { ok: true, output: lines.join("\n"), data: { path: resolved, ...(parsed as object) } };
+        } catch (e) {
+          return { ok: false, output: `Probe failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_frame": {
+        const path = String(args.path ?? "").trim();
+        if (!path) return { ok: false, output: "A video file path is required." };
+        const resolved = resolveFsPath(path, workspaceRoot);
+        const at = Math.max(0, Number(args.at_secs) || 0);
+        const dir = resolved.includes("/") ? resolved.slice(0, resolved.lastIndexOf("/")) : ".";
+        const stem = (resolved.split(/[\\/]/).pop() ?? "video").replace(/\.[^.]+$/, "");
+        const out =
+          typeof args.out === "string" && args.out.trim()
+            ? resolveFsPath(args.out.trim(), workspaceRoot)
+            : `${dir}/${stem}-frame-${String(at).replace(".", "_")}s.jpg`;
+        try {
+          const res = await runShell(
+            `ffmpeg -y -v error -ss ${at} -i ${shQuote(resolved)} -frames:v 1 -q:v 2 ${shQuote(out)}`,
+            60,
+          );
+          if (ffmpegMissing(res)) {
+            return { ok: false, output: "ffmpeg is not installed on this machine. Install it (e.g. `sudo apt install ffmpeg`) to use the media tools." };
+          }
+          if (res.exitCode !== 0) {
+            return { ok: false, output: `Frame extraction failed:\n${(res.stderr || res.stdout).slice(0, 2000)}` };
+          }
+          let images: string[] | undefined;
+          if (!noVision) {
+            const b64 = await runShell(`base64 -w0 ${shQuote(out)}`, 30);
+            if (b64.exitCode === 0 && b64.stdout.trim()) {
+              images = [`data:image/jpeg;base64,${b64.stdout.trim()}`];
+            }
+          }
+          return {
+            ok: true,
+            output: `Frame at ${at}s saved to ${out} — ${noVision ? "(image not shown: this model cannot process images)" : "returned as the image in this result."}`,
+            data: { frame: { path: out, atSecs: at } },
+            images,
+          };
+        } catch (e) {
+          return { ok: false, output: `Frame extraction failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_trim": {
+        const path = String(args.path ?? "").trim();
+        if (!path) return { ok: false, output: "A media file path is required." };
+        const resolved = resolveFsPath(path, workspaceRoot);
+        const start = Math.max(0, Number(args.start_secs) || 0);
+        const durRaw = Number(args.duration_secs);
+        const dur = Number.isFinite(durRaw) && durRaw > 0 ? durRaw : null;
+        const out =
+          typeof args.out === "string" && args.out.trim()
+            ? resolveFsPath(args.out.trim(), workspaceRoot)
+            : resolved.replace(/(\.[^.]+)$/, ".trimmed$1");
+        try {
+          const seek = start > 0 ? `-ss ${start} ` : "";
+          const len = dur ? `-t ${dur} ` : "";
+          const res = await runShell(
+            `ffmpeg -y -v error ${seek}-i ${shQuote(resolved)} ${len}-c:v libx264 -preset veryfast -crf 20 -c:a aac ${shQuote(out)}`,
+            600,
+          );
+          if (ffmpegMissing(res)) {
+            return { ok: false, output: "ffmpeg is not installed on this machine. Install it (e.g. `sudo apt install ffmpeg`) to use the media tools." };
+          }
+          if (res.exitCode !== 0) {
+            return { ok: false, output: `Trim failed:\n${(res.stderr || res.stdout).slice(0, 2000)}` };
+          }
+          return {
+            ok: true,
+            output: `Trimmed ${start}s${dur ? ` + ${dur}s` : " → end"} from ${resolved} → ${out}`,
+            data: { trimmed: { from: resolved, to: out, startSecs: start, durationSecs: dur } },
+          };
+        } catch (e) {
+          return { ok: false, output: `Trim failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_convert": {
+        const path = String(args.path ?? "").trim();
+        if (!path) return { ok: false, output: "A media file path is required." };
+        const format = String(args.format ?? "").toLowerCase();
+        if (!["gif", "mp4", "webm", "mp3"].includes(format)) {
+          return { ok: false, output: 'format must be one of "gif", "mp4", "webm", "mp3".' };
+        }
+        const resolved = resolveFsPath(path, workspaceRoot);
+        const widthRaw = Math.round(Number(args.width) || 0);
+        const width = widthRaw >= 16 && widthRaw <= 7680 ? widthRaw : null;
+        const out =
+          typeof args.out === "string" && args.out.trim()
+            ? resolveFsPath(args.out.trim(), workspaceRoot)
+            : resolved.replace(/\.[^.]+$/, `.${format}`);
+        const scale = width ? `scale=${width}:-2` : format === "gif" ? "scale=480:-1" : null;
+        const vf = format === "gif" ? `fps=15${scale ? `,${scale}` : ""}` : scale;
+        const argsByFormat: Record<string, string> = {
+          gif: `-vf ${shQuote(vf ?? "fps=15")} -loop 0`,
+          mp4: `${vf ? `-vf ${shQuote(vf)} ` : ""}-c:v libx264 -preset veryfast -crf 20 -c:a aac -movflags +faststart`,
+          webm: `${vf ? `-vf ${shQuote(vf)} ` : ""}-c:v libvpx-vp9 -b:v 0 -crf 32 -c:a libopus`,
+          mp3: `-vn -c:a libmp3lame -q:a 2`,
+        };
+        try {
+          const res = await runShell(
+            `ffmpeg -y -v error -i ${shQuote(resolved)} ${argsByFormat[format]} ${shQuote(out)}`,
+            900,
+          );
+          if (ffmpegMissing(res)) {
+            return { ok: false, output: "ffmpeg is not installed on this machine. Install it (e.g. `sudo apt install ffmpeg`) to use the media tools." };
+          }
+          if (res.exitCode !== 0) {
+            return { ok: false, output: `Conversion failed:\n${(res.stderr || res.stdout).slice(0, 2000)}` };
+          }
+          return {
+            ok: true,
+            output: `Converted ${resolved} → ${out} (${format.toUpperCase()}${width ? `, width ${width}` : ""})`,
+            data: { converted: { from: resolved, to: out, format, width } },
+          };
+        } catch (e) {
+          return { ok: false, output: `Conversion failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_editor_open": {
+        const path = String(args.path ?? "").trim();
+        if (!path) return { ok: false, output: "A media file path is required." };
+        const resolved = resolveFsPath(path, workspaceRoot);
+        requestOpenMediaEditor(resolved);
+        let api = getMediaEditorApi();
+        for (let i = 0; i < 25 && !(api && api.getState()); i++) {
+          await new Promise((r) => setTimeout(r, 200));
+          api = getMediaEditorApi();
+        }
+        const state = api?.getState() ?? null;
+        if (!api || !state) {
+          return {
+            ok: false,
+            output: `The media editor did not open ${resolved}. The editor view may be unavailable in this environment, or the file failed to load — ask the user to check the Media tab for the error shown there.`,
+          };
+        }
+        const shot = !noVision ? await api.snapshotDataUrl().catch(() => null) : null;
+        return {
+          ok: true,
+          output: `Opened in the media editor: ${resolved}\n${summarizeMediaState(state)}\nCall media_editor_snapshot to see it, media_editor_apply to edit.`,
+          data: { mediaEditor: state },
+          images: shot ? [shot] : undefined,
+        };
+      }
+      case "media_editor_snapshot": {
+        const api = getMediaEditorApi();
+        const state = api?.getState() ?? null;
+        if (!api || !state) {
+          return { ok: false, output: "No media is open in the editor. Call media_editor_open(path) first." };
+        }
+        const shot = !noVision ? await api.snapshotDataUrl().catch(() => null) : null;
+        const stateJson = JSON.stringify(state);
+        return {
+          ok: true,
+          output: `Media editor state:\n${summarizeMediaState(state)}\n${stateJson.length > 6000 ? `${stateJson.slice(0, 6000)}…[truncated]` : stateJson}`,
+          data: { mediaEditor: state },
+          images: shot ? [shot] : undefined,
+        };
+      }
+      case "media_editor_apply": {
+        const api = getMediaEditorApi();
+        if (!api || !api.getState()) {
+          return { ok: false, output: "No media is open in the editor. Call media_editor_open(path) first." };
+        }
+        const num = (v: unknown): number | undefined =>
+          typeof v === "number" && Number.isFinite(v) ? v : undefined;
+        const nested = (args.adjustments && typeof args.adjustments === "object" ? args.adjustments : {}) as Record<
+          string,
+          unknown
+        >;
+        const adj = (key: string) => num(args[key]) ?? num(nested[key]);
+        const ops: MediaEditorOps = {};
+        const adjustments: Record<string, number> = {};
+        for (const k of ["brightness", "contrast", "saturation", "blur", "grayscale", "hue", "sepia", "invert"]) {
+          const v = adj(k);
+          if (v !== undefined) adjustments[k] = v;
+        }
+        if (Object.keys(adjustments).length) ops.adjustments = adjustments as MediaEditorOps["adjustments"];
+        if (num(args.rotation) !== undefined) ops.rotation = num(args.rotation);
+        if (typeof args.flip_h === "boolean") ops.flipH = args.flip_h;
+        if (typeof args.flip_v === "boolean") ops.flipV = args.flip_v;
+        if (args.crop === null) ops.crop = null;
+        else if (args.crop && typeof args.crop === "object") {
+          const c = args.crop as Record<string, unknown>;
+          ops.crop = {
+            x: num(c.x) ?? 0,
+            y: num(c.y) ?? 0,
+            width: num(c.width) ?? 1,
+            height: num(c.height) ?? 1,
+          };
+        }
+        if (args.resize_width === null) ops.resizeWidth = null;
+        else if (num(args.resize_width) !== undefined) ops.resizeWidth = num(args.resize_width);
+        if (args.add_text && typeof args.add_text === "object") {
+          const t = args.add_text as Record<string, unknown>;
+          ops.addText = {
+            text: String(t.text ?? ""),
+            x: num(t.x) ?? 0.5,
+            y: num(t.y) ?? 0.5,
+            size: num(t.size) ?? 0.06,
+            color: typeof t.color === "string" ? t.color : "#ffffff",
+          };
+        }
+        if (args.add_stroke && typeof args.add_stroke === "object") {
+          const s = args.add_stroke as Record<string, unknown>;
+          const pts = Array.isArray(s.points)
+            ? s.points
+                .filter((p): p is Record<string, unknown> => !!p && typeof p === "object")
+                .map((p) => ({ x: num(p.x) ?? 0, y: num(p.y) ?? 0 }))
+            : [];
+          if (pts.length) {
+            ops.addStroke = {
+              color: typeof s.color === "string" ? s.color : "#ff3b30",
+              size: num(s.size) ?? 0.012,
+              points: pts,
+              erase: s.erase === true,
+              opacity: num(s.opacity),
+            };
+          }
+        }
+        if (args.clear_strokes === true) ops.clearStrokes = true;
+        if (args.clear_texts === true) ops.clearTexts = true;
+        if (args.reset === true) ops.reset = true;
+        if (args.undo === true) ops.undo = true;
+        if (num(args.trim_start_secs) !== undefined) ops.trimStartSecs = num(args.trim_start_secs);
+        if (num(args.trim_end_secs) !== undefined) ops.trimEndSecs = num(args.trim_end_secs);
+        if (num(args.seek_secs) !== undefined) ops.seekSecs = num(args.seek_secs);
+        if (num(args.vignette) !== undefined) ops.vignette = num(args.vignette);
+        if (typeof args.loop === "boolean") ops.loop = args.loop;
+        if (num(args.volume) !== undefined) ops.volume = num(args.volume);
+        if (args.offset && typeof args.offset === "object") {
+          const o = args.offset as Record<string, unknown>;
+          ops.offset = { x: num(o.x) ?? 0, y: num(o.y) ?? 0 };
+        }
+        if (args.extract_frame === true) ops.extractFrame = true;
+        if (num(args.export_speed) !== undefined) ops.exportSpeed = num(args.export_speed);
+        if (typeof args.caption_text === "string") ops.captionText = args.caption_text;
+        if (typeof args.caption_enabled === "boolean") ops.captionEnabled = args.caption_enabled;
+        if (args.export_file === true) ops.exportFile = true;
+        try {
+          const { state, exportedPath } = await api.applyOps(ops);
+          const shot = !noVision ? await api.snapshotDataUrl().catch(() => null) : null;
+          return {
+            ok: true,
+            output:
+              `Applied to the media editor.\nNew state: ${summarizeMediaState(state)}` +
+              (exportedPath ? `\nExported to: ${exportedPath}` : "") +
+              "\nVerify the result in the attached snapshot before continuing; if it looks wrong, adjust or undo.",
+            data: { mediaEditor: state, exportedPath },
+            images: shot ? [shot] : undefined,
+          };
+        } catch (e) {
+          return { ok: false, output: `Media editor apply failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "desktop_show_viewer": {
+        const display = typeof args.display === "string" && args.display.trim() ? args.display.trim() : undefined;
+        try {
+          await invoke("open_desktop_window", display ? { id: display } : {});
+          return {
+            ok: true,
+            output: display
+              ? `Live desktop viewer opened and focused on ${display}. The user can watch (and optionally take control) there.`
+              : "Live desktop viewer window opened. The user can watch the agents' virtual desktops there (and optionally take control).",
+          };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `Could not open the desktop viewer window: ${e instanceof Error ? e.message : String(e)}. It is only available in the desktop app.`,
+          };
+        }
       }
       case "computer_info": {
         type DesktopInfo = {
@@ -3016,6 +3541,17 @@ export const TOOL_LABELS: Record<ToolName, string> = {
   github_repos: "List GitHub repositories",
   github_issues: "List GitHub issues",
   github_create_issue: "Create GitHub issue",
+  higgsfield_generate_image: "Generate image (Higgsfield)",
+  higgsfield_generate_video: "Generate video (Higgsfield)",
+  higgsfield_job_status: "Higgsfield job status",
+  media_probe: "Inspect media file",
+  media_frame: "Extract video frame",
+  media_trim: "Trim media",
+  media_convert: "Convert media",
+  media_editor_open: "Open in media editor",
+  media_editor_snapshot: "Media editor snapshot",
+  media_editor_apply: "Edit in media editor",
+  desktop_show_viewer: "Show desktop viewer",
 };
 
 /** Short description of each tool for the model's system prompt. */
@@ -3066,6 +3602,17 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   github_repos: 'github_repos() — list repositories accessible to the connected GitHub account.',
   github_issues: 'github_issues(owner, repo, state?) — list repository issues.',
   github_create_issue: 'github_create_issue(owner, repo, title, body?) — create a GitHub issue (asks approval).',
+  higgsfield_generate_image: 'higgsfield_generate_image(prompt, aspect_ratio?, resolution?, num_images?, wait_secs?) — generate an image with Higgsfield Soul and save it to <workspace>/generated/. Requires Higgsfield connected in PlugIns (API key + funded balance); billed per image, asks approval.',
+  higgsfield_generate_video: 'higgsfield_generate_video(prompt, image_url?, model?, duration?, negative_prompt?, wait_secs?) — generate a Kling video (text-to-video by default; image_url = image-to-video) and save the mp4 to <workspace>/generated/. Requires Higgsfield connected; billed per second, asks approval.',
+  higgsfield_job_status: 'higgsfield_job_status(request_id, wait_secs?) — poll a Higgsfield generation; when completed, downloads the result into the workspace and returns the path.',
+  media_probe: 'media_probe(path) — ffprobe a local media file (duration, resolution, fps, codecs). Read-only.',
+  media_frame: 'media_frame(path, at_secs?, out?) — extract one JPEG frame from a video at a timestamp and return it as an image.',
+  media_trim: 'media_trim(path, start_secs?, duration_secs?, out?) — cut a clip section out of a local video/audio file with ffmpeg; asks approval.',
+  media_convert: 'media_convert(path, format, width?, out?) — convert a local media file to gif/mp4/webm or extract mp3 audio, optionally resizing; asks approval.',
+  media_editor_open: 'media_editor_open(path) — open an image/video in Struct\'s Media Editor (the tab the user edits in by hand) and return its state + a snapshot image.',
+  media_editor_snapshot: 'media_editor_snapshot() — see what is open in the Media Editor, including edits the user already made: full state JSON + rendered snapshot image. Call before editing and after every apply to verify.',
+  media_editor_apply: 'media_editor_apply(adjustments?/brightness?/contrast?/saturation?/blur?/grayscale?, rotation?, flip_h?, flip_v?, crop?, resize_width?, add_text?, add_stroke?, clear_strokes?, clear_texts?, reset?, undo?, trim_start_secs?, trim_end_secs?, seek_secs?, export_file?) — edit the open media in the editor; returns the new state with a fresh snapshot to verify. Coordinates are 0..1 fractions. export_file writes a NEW .edited/.trimmed file, never overwriting the source.',
+  desktop_show_viewer: 'desktop_show_viewer(display?) — open/focus the live virtual-desktop viewer window so the user can watch. The viewer never opens automatically; call this when the user wants to watch GUI work or you are about to drive apps for them.',
 };
 
 /** The protocol instructions injected into the system prompt. Kept short and
@@ -3117,7 +3664,14 @@ Computer-use loop (follow strictly — clicking coordinates guessed from a downs
 4. Only then \`computer_click()\` with NO x/y (clicks at the verified pointer), or with the same coordinates. Then \`computer_screenshot\` to verify the effect (window opened/closed, focus changed).
 5. If the effect was wrong, do NOT repeat the same click. Re-read the fresh screenshot, work out where the pointer actually was versus the target, and correct by that offset.
 If a screenshot result says the image was omitted, this model is text-only and effectively blind: computer_move/computer_click/computer_scroll will REFUSE guessed coordinates. Never invent coordinates such as (0,0) or (1,1). Instead close/focus windows with computer_key (alt+F4 closes the focused window, alt+Tab switches, super opens the launcher), launch with computer_open_app, or use run_command window tools: \`wmctrl -l\` lists windows, \`xdotool search --name "<title>" windowclose\` closes a window by title. If a task truly needs visual pointing, tell the user a vision model is required for it.
-Prefer keyboard/app interfaces over pixel-hunting whenever possible (e.g. alt+F4 to close the focused window, clicking a taskbar/dock icon is a last resort, an app's CLI/API beats the mouse entirely). Use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval.
+Prefer keyboard/app interfaces over pixel-hunting whenever possible (e.g. alt+F4 to close the focused window, clicking a taskbar/dock icon is a last resort, an app's CLI/API beats the mouse entirely). Use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval. The live virtual-desktop viewer window does NOT open automatically when a virtual desktop is created: call \`desktop_show_viewer\` only when the user asked to watch, or you are about to do visible GUI work for them and they plausibly want to follow along.
+Media generation (Higgsfield — only when connected in Settings → PlugIns → Higgsfield with a funded API balance; generations cost real money and ask approval):
+- \`higgsfield_generate_image(prompt, aspect_ratio?, resolution?, num_images?)\` — Soul text-to-image; saves into <workspace>/generated/ and shows you the image.
+- \`higgsfield_generate_video(prompt, image_url?, model?, duration?)\` — Kling text-to-video by default; pass a public image_url for image-to-video (animate a still). Saves the .mp4 into <workspace>/generated/. These run async: if the result says still-running, poll later with \`higgsfield_job_status(request_id)\` — do not resubmit the same generation. Finished generations auto-open in the Media Editor so you and the user can keep editing the result there (media_editor_snapshot/apply).
+Media editing (local files, ffmpeg — no account needed):
+- \`media_probe(path)\` first to learn duration/resolution/fps, then \`media_frame(path, at_secs)\` to actually SEE a video's content as a still, \`media_trim(path, start_secs, duration_secs, out?)\` to cut clips, and \`media_convert(path, format, width?)\` for GIF/WebM/MP4/resize/audio-extraction. Generated Higgsfield outputs land in <workspace>/generated/ and can be trimmed/converted with these tools — that is the generate → edit → deliver pipeline.
+Interactive Media Editor (the Media tab — the user edits there by hand, you edit the SAME canvas/timeline):
+- \`media_editor_open(path)\` opens an image/video in the editor; \`media_editor_snapshot()\` returns the current state (including any edits the user already made by hand) plus a rendered snapshot image — ALWAYS snapshot before editing and after every change to verify visually. \`media_editor_apply(...)\` edits it: image adjustments (brightness/contrast/saturation/blur/grayscale), rotate/flip, crop and brush/text coordinates are 0..1 fractions of the image; video ops set trim points/seek. \`export_file:true\` writes a new .edited/.trimmed file next to the source (never overwrites). If the user has something open, snapshot FIRST and continue from their edits instead of starting over.
 Agent swarms:
 - \`spawn_agents(agents, desktop?, max_rounds?)\` — run 1–8 independent sub-agents in parallel over the same workspace. Each agent has its own context and tool loop and returns a report; you merge the reports into the final answer. Give each a distinct, self-contained task. Pass \`desktop="shared"\` if they need the real mouse/screen (rounds are serialized), \`desktop="none"\` for pure file/research work, or \`desktop="virtual"\` to give each agent its own isolated screen and pointer (Linux/Xvfb) for simultaneous app control. Use a swarm for genuinely decomposable tasks; for a single small task, just do it yourself. Approving the call lets the sub-agents work without further per-action prompts.
 

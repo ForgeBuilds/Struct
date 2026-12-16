@@ -19,6 +19,7 @@ const {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -30,7 +31,7 @@ const {
   link,
 } = require('node:fs/promises')
 const os = require('node:os')
-const { basename, dirname, join, resolve, sep } = require('node:path')
+const { basename, dirname, isAbsolute, join, resolve, sep } = require('node:path')
 const { pipeline } = require('node:stream/promises')
 const { Transform } = require('node:stream')
 const { tmpdir } = require('node:os')
@@ -195,11 +196,33 @@ async function readAll(res) {
   })
 }
 
-async function jsonRequest(url) {
-  const res = await httpRequest(url, { timeout: 30000 })
+/** Optional Hugging Face token (HF_TOKEN / HUGGING_FACE_HUB_TOKEN env) for gated repos. */
+function hfHeaders() {
+  const token = process.env.HF_TOKEN || process.env.HUGGING_FACE_HUB_TOKEN || ''
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+function hfErrorMessage(status, text, repoId) {
+  let detail = ''
+  try {
+    detail = String(JSON.parse(text)?.error ?? '')
+  } catch {
+    detail = text.slice(0, 160)
+  }
+  if (status === 404) {
+    return `Repository not found on Hugging Face${repoId ? `: ${repoId}` : ''}. Check the owner/model spelling.${detail ? ` (${detail})` : ''}`
+  }
+  if (status === 401 || status === 403) {
+    return `Hugging Face denied access (${status})${repoId ? ` for ${repoId}` : ''} — the repo may not exist (check the owner/model spelling), or it is gated/private: accept its license at huggingface.co and set the HF_TOKEN environment variable, then retry.${detail ? ` (${detail})` : ''}`
+  }
+  return `Hugging Face returned ${status}: ${detail || text.slice(0, 200)}`
+}
+
+async function jsonRequest(url, repoId) {
+  const res = await httpRequest(url, { timeout: 30000, headers: hfHeaders() })
   const text = await readAll(res)
   if (res.statusCode < 200 || res.statusCode >= 300) {
-    throw new Error(`Hugging Face returned ${res.statusCode}: ${text.slice(0, 300)}`)
+    throw new Error(hfErrorMessage(res.statusCode, text, repoId))
   }
   try {
     return JSON.parse(text)
@@ -639,26 +662,58 @@ async function searchModels(query, options = {}) {
   })
 }
 
+function shardGroupKey(name) {
+  return name.replace(/-\d{5}-of-\d{5}\.gguf$/i, '')
+}
+
 async function listModelFiles(repoId) {
   if (!validRepoId(repoId)) throw new Error('Use a Hugging Face model ID in owner/model format.')
   const encodedRepo = repoId.split('/').map(encodeURIComponent).join('/')
-  const model = await jsonRequest(`https://huggingface.co/api/models/${encodedRepo}?blobs=true`)
+  const model = await jsonRequest(`https://huggingface.co/api/models/${encodedRepo}?blobs=true`, repoId)
   const siblings = Array.isArray(model.siblings) ? model.siblings : []
-  const files = siblings.flatMap((file) => {
+  const toEntry = (file) => {
     const name = typeof file.rfilename === 'string' ? file.rfilename : file.path
-    if (typeof name !== 'string' || !name.toLowerCase().endsWith('.gguf') || isSplitShard(name)) return []
-    const size = Number(file.lfs?.size ?? file.size) || 0
-    return [{
+    if (typeof name !== 'string' || !name.toLowerCase().endsWith('.gguf')) return null
+    return {
       name,
-      size,
+      size: Number(file.lfs?.size ?? file.size) || 0,
       sha256: typeof file.lfs?.sha256 === 'string'
         ? file.lfs.sha256
         : typeof file.lfs?.oid === 'string' && /^[a-f0-9]{64}$/i.test(file.lfs.oid)
           ? file.lfs.oid
           : null,
       quant: quantizationOf(name),
-    }]
-  }).sort((a, b) => {
+    }
+  }
+  // Group split shards (…-00001-of-00004.gguf, …) into ONE downloadable
+  // entry: many repos publish only split quants, and dropping the shards
+  // made those models look completely missing.
+  const groups = new Map()
+  const files = []
+  for (const sibling of siblings) {
+    const entry = toEntry(sibling)
+    if (!entry) continue
+    if (isSplitShard(entry.name)) {
+      const key = shardGroupKey(entry.name)
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(entry)
+    } else {
+      files.push(entry)
+    }
+  }
+  for (const shards of groups.values()) {
+    shards.sort((a, b) => a.name.localeCompare(b.name))
+    const first = shards[0]
+    files.push({
+      name: first.name,
+      size: shards.reduce((sum, s) => sum + s.size, 0),
+      sha256: first.sha256,
+      quant: first.quant,
+      shards: shards.map((s) => ({ name: s.name, size: s.size, sha256: s.sha256 })),
+      shardCount: shards.length,
+    })
+  }
+  files.sort((a, b) => {
     const aFit = /Q4_K_M|Q4_K_S/i.test(a.quant || '') ? 0 : /Q5_K_M|Q5_K_S/i.test(a.quant || '') ? 1 : 2
     const bFit = /Q4_K_M|Q4_K_S/i.test(b.quant || '') ? 0 : /Q5_K_M|Q5_K_S/i.test(b.quant || '') ? 1 : 2
     return aFit - bFit || a.size - b.size
@@ -717,49 +772,71 @@ async function downloadModel(spec, onProgress) {
     ? spec.id
     : crypto.randomUUID()
   if (modelDownloads.has(id)) throw new Error('A download with this ID is already running.')
+  // Split-shard quants download every shard; the first shard is the load
+  // target (llama-server picks up the rest automatically).
+  const shardSpecs = (
+    Array.isArray(spec.shards) && spec.shards.length
+      ? spec.shards
+      : [{ name: spec.fileName, size: spec.size, sha256: spec.sha256 }]
+  ).filter(
+    (s) =>
+      s &&
+      typeof s.name === 'string' &&
+      s.name.toLowerCase().endsWith('.gguf') &&
+      !s.name.split('/').some((part) => !part || part === '.' || part === '..'),
+  )
+  if (!shardSpecs.length) throw new Error('No downloadable GGUF files were specified.')
   const repoPrefix = spec.repoId.replace('/', '--')
-  const fileName = `${repoPrefix}--${basename(spec.fileName)}`
-  const dest = join(modelsDir(), fileName)
-  const part = `${dest}.part`
+  const destNameFor = (name) => `${repoPrefix}--${basename(name)}`
+  const firstDest = join(modelsDir(), destNameFor(shardSpecs[0].name))
   await mkdir(modelsDir(), { recursive: true })
   const controller = new AbortController()
   modelDownloads.set(id, controller)
   let received = 0
-  let total = Number(spec.size) || 0
+  let total = shardSpecs.reduce((sum, s) => sum + (Number(s.size) || 0), 0) || Number(spec.size) || 0
+  const parts = []
   try {
     const encodedRepo = spec.repoId.split('/').map(encodeURIComponent).join('/')
-    const encodedFile = spec.fileName.split('/').map(encodeURIComponent).join('/')
-    const res = await httpRequest(`https://huggingface.co/${encodedRepo}/resolve/main/${encodedFile}?download=true`, { timeout: 0, signal: controller.signal })
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      const message = (await readAll(res)).slice(0, 300)
-      throw new Error(`Model download failed (${res.statusCode}): ${message}`)
+    for (const shard of shardSpecs) {
+      if (controller.signal.aborted) throw new Error('Model download cancelled.')
+      const dest = join(modelsDir(), destNameFor(shard.name))
+      const part = `${dest}.part`
+      parts.push(part)
+      const encodedFile = shard.name.split('/').map(encodeURIComponent).join('/')
+      const res = await httpRequest(
+        `https://huggingface.co/${encodedRepo}/resolve/main/${encodedFile}?download=true`,
+        { timeout: 0, signal: controller.signal, headers: hfHeaders() },
+      )
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        const message = (await readAll(res)).slice(0, 300)
+        throw new Error(hfErrorMessage(res.statusCode, message, spec.repoId))
+      }
+      const hash = crypto.createHash('sha256')
+      let lastReport = 0
+      const progress = new Transform({
+        transform(chunk, _encoding, callback) {
+          received += chunk.length
+          hash.update(chunk)
+          const now = Date.now()
+          if (now - lastReport >= 200) {
+            lastReport = now
+            onProgress({ id, phase: 'downloading', received, total, percent: total > 0 ? Math.min(100, Math.round(received / total * 100)) : 0 })
+          }
+          callback(null, chunk)
+        },
+      })
+      await pipeline(res, progress, createWriteStream(part))
+      if (controller.signal.aborted) throw new Error('Model download cancelled.')
+      const digest = hash.digest('hex')
+      if (typeof shard.sha256 === 'string' && shard.sha256 && digest.toLowerCase() !== shard.sha256.toLowerCase()) {
+        throw new Error('Model download checksum did not match; the incomplete file was discarded.')
+      }
+      await rename(part, dest)
     }
-    total = Number(res.headers['content-length']) || total
-    let lastReport = 0
-    const hash = crypto.createHash('sha256')
-    const progress = new Transform({
-      transform(chunk, _encoding, callback) {
-        received += chunk.length
-        hash.update(chunk)
-        const now = Date.now()
-        if (now - lastReport >= 200) {
-          lastReport = now
-          onProgress({ id, phase: 'downloading', received, total, percent: total > 0 ? Math.min(100, Math.round(received / total * 100)) : 0 })
-        }
-        callback(null, chunk)
-      },
-    })
-    await pipeline(res, progress, createWriteStream(part))
-    if (controller.signal.aborted) throw new Error('Model download cancelled.')
-    const digest = hash.digest('hex')
-    if (typeof spec.sha256 === 'string' && spec.sha256 && digest.toLowerCase() !== spec.sha256.toLowerCase()) {
-      throw new Error('Model download checksum did not match; the incomplete file was discarded.')
-    }
-    await rename(part, dest)
     onProgress({ id, phase: 'done', received, total: total || received, percent: 100 })
-    return { id: fileName, path: dest, size: received, fileName, repoId: spec.repoId }
+    return { id: basename(firstDest), path: firstDest, size: received, fileName: basename(firstDest), repoId: spec.repoId }
   } catch (error) {
-    await rm(part, { force: true }).catch(() => {})
+    for (const part of parts) await rm(part, { force: true }).catch(() => {})
     if (controller.signal.aborted) onProgress({ id, phase: 'cancelled', received, total, percent: total > 0 ? Math.min(100, Math.round(received / total * 100)) : 0 })
     throw error
   } finally {
@@ -846,7 +923,7 @@ async function waitForReady(port, timeoutMs = 120000) {
  * on-disk file name written by `downloadModel` (`owner--repo--file.gguf`).
  */
 function describeModelFile(fileName) {
-  const stem = fileName.replace(/\.gguf$/i, '')
+  const stem = fileName.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '')
   const parts = stem.split('--')
   let repoId = null
   let rest = stem
@@ -867,23 +944,41 @@ function describeModelFile(fileName) {
  */
 async function listLocalModels() {
   const dir = modelsDir()
-  let files = []
+  const singles = []
+  const groups = new Map()
   try {
     const entries = await readdir(dir, { withFileTypes: true })
     for (const entry of entries) {
       if (!entry.isFile() || !/\.gguf$/i.test(entry.name)) continue
       const info = await stat(join(dir, entry.name))
-      files.push({
+      const item = {
         id: entry.name,
         path: join(dir, entry.name),
         fileName: entry.name,
         ...describeModelFile(entry.name),
         size: info.size,
         modifiedAt: info.mtimeMs,
-      })
+      }
+      if (isSplitShard(entry.name)) {
+        const key = shardGroupKey(entry.name)
+        if (!groups.has(key)) groups.set(key, [])
+        groups.get(key).push(item)
+      } else {
+        singles.push(item)
+      }
     }
   } catch {
     // If we can't read the directory, return an empty list.
+  }
+  const files = [...singles]
+  for (const shards of groups.values()) {
+    shards.sort((a, b) => a.fileName.localeCompare(b.fileName))
+    const first = shards[0]
+    files.push({
+      ...first,
+      size: shards.reduce((sum, s) => sum + s.size, 0),
+      shardCount: shards.length,
+    })
   }
   return files.sort((a, b) => b.modifiedAt - a.modifiedAt)
 }
@@ -908,7 +1003,25 @@ async function startServer(modelId, options = {}) {
     }
   }
   const models = await listLocalModels()
-  const model = models.find((m) => m.id === modelId)
+  let model = models.find((m) => m.id === modelId)
+  if (!model && typeof modelId === 'string' && isAbsolute(modelId) && /\.gguf$/i.test(modelId)) {
+    // Model found by the system scan (or picked by path): load it in place.
+    try {
+      const st = await stat(modelId)
+      if (st.isFile()) {
+        model = {
+          id: modelId,
+          path: modelId,
+          fileName: basename(modelId),
+          size: st.size,
+          modifiedAt: st.mtimeMs,
+          ...describeModelFile(basename(modelId)),
+        }
+      }
+    } catch {
+      /* fall through to the not-found error below */
+    }
+  }
   if (!model) throw new Error('The model could not be found.')
 
   if (server.proc && server.proc.exitCode === null) await stopServer()
@@ -986,12 +1099,30 @@ async function deleteLocalModel(id) {
   }
   const dir = modelsDir()
   const modelPath = join(dir, id)
-  try {
-    await rm(modelPath)
-    return { id }
-  } catch {
-    return { id: null }
+  // Deleting a split set's first shard removes the whole set.
+  const targets = [modelPath]
+  const shardBase = id.match(/^(.*)-\d{5}-of-\d{5}\.gguf$/i)
+  if (shardBase) {
+    try {
+      for (const name of await readdir(dir)) {
+        if (name.startsWith(`${shardBase[1]}-`) && /-\d{5}-of-\d{5}\.gguf$/i.test(name)) {
+          targets.push(join(dir, name))
+        }
+      }
+    } catch {
+      /* directory unreadable: delete just the named file below */
+    }
   }
+  let removed = false
+  for (const target of targets) {
+    try {
+      await rm(target)
+      if (target === modelPath) removed = true
+    } catch {
+      /* already gone */
+    }
+  }
+  return { id: removed ? id : null }
 }
 
 /** Get the status of the running llama-server. */
@@ -1024,6 +1155,177 @@ async function listServerModels() {
   }
 }
 
+
+/* ── system-wide model scan ──────────────────────────────────────────────── */
+
+const SCAN_SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.tox', 'target', '.idea'])
+
+/**
+ * Find GGUF models already downloaded anywhere sensible on this machine:
+ * Struct's managed folder, the Ollama store (via its manifests), LM Studio,
+ * the Hugging Face cache, and the usual user folders. Split-shard sets are
+ * collapsed into single entries. Read-only; external files are loaded in
+ * place by startServer's absolute-path fallback, never copied or deleted.
+ */
+async function scanSystemModels() {
+  const home = os.homedir()
+  const results = []
+  const seenReal = new Set()
+  const seenOllama = new Set()
+  let budget = 800
+
+  const addGguf = async (path, source) => {
+    if (budget <= 0) return
+    let real
+    try {
+      real = await realpath(path)
+    } catch {
+      return
+    }
+    if (seenReal.has(real)) return
+    let st
+    try {
+      st = await stat(real)
+    } catch {
+      return
+    }
+    if (!st.isFile() || st.size === 0) return
+    seenReal.add(real)
+    budget -= 1
+    results.push({
+      id: path,
+      path,
+      fileName: basename(path),
+      size: st.size,
+      modifiedAt: st.mtimeMs,
+      source,
+      quant: quantizationOf(basename(path)),
+      displayName: describeModelFile(basename(path)).displayName,
+    })
+  }
+
+  const walk = async (root, source, maxDepth) => {
+    const stack = [{ dir: root, depth: 0 }]
+    while (stack.length && budget > 0) {
+      const { dir, depth } = stack.pop()
+      let entries
+      try {
+        entries = await readdir(dir, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const e of entries) {
+        if (budget <= 0) break
+        const p = join(dir, e.name)
+        if (e.isDirectory()) {
+          if (depth < maxDepth && !SCAN_SKIP_DIRS.has(e.name)) {
+            stack.push({ dir: p, depth: depth + 1 })
+          }
+        } else if (e.name.toLowerCase().endsWith('.gguf')) {
+          await addGguf(p, source)
+        }
+      }
+    }
+  }
+
+  await walk(modelsDir(), 'managed', 1)
+  await walk(join(home, '.cache', 'lm-studio', 'models'), 'lmstudio', 4)
+  await walk(join(home, '.lmstudio', 'models'), 'lmstudio', 4)
+  await walk(join(home, '.cache', 'huggingface', 'hub'), 'huggingface', 5)
+  await walk(join(home, 'Downloads'), 'folder', 3)
+  await walk(join(home, 'Models'), 'folder', 4)
+  await walk(join(home, 'models'), 'folder', 4)
+  await walk(join(home, 'Documents'), 'folder', 3)
+
+  // Ollama stores: user install (~/.ollama/models) and system-service
+  // installs (/usr/share/ollama/.ollama/models, /var/lib/ollama/...), each
+  // with either manifests/ or manifests-v2/ (tag files are symlinks to
+  // manifest blobs; both contain the same JSON). Model layers live under
+  // blobs/sha256-<hex>.
+  const ollamaRoots = [
+    process.env.OLLAMA_MODELS,
+    join(home, '.ollama', 'models'),
+    '/usr/share/ollama/.ollama/models',
+    '/var/lib/ollama/.ollama/models',
+    '/var/lib/ollama/models',
+  ].filter(Boolean)
+  const walkManifests = async (dir, manifestsRoot, ollamaRoot, depth) => {
+    if (depth > 5) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) {
+        await walkManifests(p, manifestsRoot, ollamaRoot, depth + 1)
+      } else if (e.isFile() || e.isSymbolicLink()) {
+        const rel = p.slice(manifestsRoot.length + 1).split(sep)
+        if (rel.length < 2) continue
+        const modelName = `${rel[rel.length - 2]}:${rel[rel.length - 1]}`
+        if (seenOllama.has(modelName)) continue
+        try {
+          const manifest = JSON.parse(await readFile(p, 'utf8'))
+          const layer = (Array.isArray(manifest.layers) ? manifest.layers : []).find((l) =>
+            String(l.mediaType || '').includes('model'),
+          )
+          if (!layer || !layer.digest) continue
+          const hex = String(layer.digest).replace(/^sha256:/, '')
+          const blobPath = join(ollamaRoot, 'blobs', `sha256-${hex}`)
+          const st = await stat(blobPath).catch(() => null)
+          seenOllama.add(modelName)
+          results.push({
+            id: `ollama:${modelName}`,
+            path: blobPath,
+            fileName: modelName,
+            modelName,
+            displayName: modelName,
+            size: st?.size || Number(layer.size) || 0,
+            modifiedAt: st?.mtimeMs || 0,
+            source: 'ollama',
+            quant: null,
+          })
+        } catch {
+          /* unreadable manifest: skip it */
+        }
+      }
+    }
+  }
+  for (const ollamaRoot of ollamaRoots) {
+    for (const dirName of ['manifests', 'manifests-v2']) {
+      const manifestsRoot = join(ollamaRoot, dirName)
+      await walkManifests(manifestsRoot, manifestsRoot, ollamaRoot, 0)
+    }
+  }
+
+  // Collapse split-shard sets (same directory + prefix) into one entry.
+  const groups = new Map()
+  const out = []
+  for (const e of results) {
+    if (e.source === 'ollama') {
+      out.push(e)
+      continue
+    }
+    const key = `${dirname(e.path)}|${shardGroupKey(e.fileName)}`
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(e)
+  }
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.fileName.localeCompare(b.fileName))
+    const first = group[0]
+    out.push({
+      ...first,
+      size: group.reduce((sum, e) => sum + e.size, 0),
+      shardCount: group.length > 1 ? group.length : undefined,
+    })
+  }
+  const sourceOrder = { managed: 0, ollama: 1, lmstudio: 2, huggingface: 3, folder: 4 }
+  out.sort((a, b) => (sourceOrder[a.source] ?? 9) - (sourceOrder[b.source] ?? 9) || b.modifiedAt - a.modifiedAt)
+  return out.slice(0, 300)
+}
+
 module.exports = {
   dataRoot,
   runtimeDir,
@@ -1041,6 +1343,7 @@ module.exports = {
   runtimeStatus,
   installRuntime,
   listLocalModels,
+  scanSystemModels,
   deleteLocalModel,
   startServer,
   stopServer,

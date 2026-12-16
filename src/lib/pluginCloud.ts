@@ -1,6 +1,6 @@
 import { supabase, isSupabaseConfigured } from "./supabase";
 
-export type PluginId = "gmail" | "spotify" | "calendar" | "github" | "mcp";
+export type PluginId = "gmail" | "spotify" | "calendar" | "github" | "higgsfield" | "mcp";
 export type PluginData = Partial<Record<PluginId, unknown>>;
 
 async function requireClient() {

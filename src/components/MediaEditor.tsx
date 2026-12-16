@@ -1,0 +1,2237 @@
+/*
+ Author : madhusudhan
+ * In-app Media Editor — edit images/videos yourself, or let a vision-capable
+ * agent do it through the media_editor_* tools. Both sides share one state:
+ * this component registers a MediaEditorApi in mediaEditorState.ts, and the
+ * agent tools read a rendered snapshot (canvas / current frame) after every
+ * change so they can verify their own edits.
+ *
+ * Images render on <canvas> (adjustments, rotate/flip, crop, brush, text,
+ * resize) and export through the base64 native bridge. Video has no
+ * <video> element (file:// playback is blocked by webSecurity); instead it
+ * shows an ffmpeg filmstrip + extracted frames, with trim in/out exported
+ * through ffmpeg — the same engine the media_* agent tools use.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke, openDialog, saveDialog } from "../native";
+import {
+  consumePendingMediaPath,
+  DEFAULT_ADJUSTMENTS,
+  registerMediaEditorApi,
+  subscribeMediaEditorOpen,
+  type BrushStroke,
+  type CropRect,
+  type ImageAdjustments,
+  type MediaEditorApi,
+  type MediaEditorImageState,
+  type MediaEditorOps,
+  type MediaEditorState,
+  type MediaEditorVideoState,
+} from "../mediaEditorState";
+import { IoImageOutline, IoVideocamOutline } from "react-icons/io5";
+
+const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"];
+const VIDEO_EXTS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
+
+const extOf = (p: string) => (p.split(".").pop() ?? "").toLowerCase();
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const clamp01 = (v: number) => clamp(v, 0, 1);
+const shQuote = (p: string) => `'${p.replace(/'/g, `'\\''`)}'`;
+
+async function runShell(
+  command: string,
+  timeoutSecs = 300,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const res = await invoke<Record<string, unknown>>("run_command", {
+    command,
+    cwd: null,
+    timeoutSecs,
+    background: false,
+  });
+  return {
+    exitCode: typeof res.exitCode === "number" ? res.exitCode : -1,
+    stdout: typeof res.stdout === "string" ? res.stdout : "",
+    stderr: typeof res.stderr === "string" ? res.stderr : "",
+  };
+}
+
+function loadHtmlImage(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("could not decode image file"));
+    img.src = dataUrl;
+  });
+}
+
+function renderImageCanvas(
+  doc: MediaEditorImageState,
+  img: HTMLImageElement,
+  opts: { forExport?: boolean; applyCrop?: boolean } = {},
+): HTMLCanvasElement {
+  const rot = ((doc.rotation % 360) + 360) % 360;
+  const swap = rot === 90 || rot === 270;
+  const baseW = swap ? doc.height : doc.width;
+  const baseH = swap ? doc.width : doc.height;
+  const outW = opts.forExport && doc.resizeWidth ? doc.resizeWidth : baseW;
+  const scale = outW / Math.max(1, baseW);
+  const outH = Math.max(1, Math.round(baseH * scale));
+  const full = document.createElement("canvas");
+  full.width = outW;
+  full.height = outH;
+  const ctx = full.getContext("2d");
+  if (!ctx) return full;
+  const a = doc.adjustments;
+  ctx.filter =
+    `brightness(${a.brightness}%) contrast(${a.contrast}%) saturate(${a.saturation}%) ` +
+    `blur(${a.blur * scale}px) grayscale(${a.grayscale}%) hue-rotate(${a.hue ?? 0}deg) sepia(${a.sepia ?? 0}%) invert(${a.invert ?? 0}%)`;
+  ctx.translate(outW / 2, outH / 2);
+  ctx.rotate((rot * Math.PI) / 180);
+  ctx.scale(doc.flipH ? -1 : 1, doc.flipV ? -1 : 1);
+  ctx.drawImage(img, (-doc.width * scale) / 2, (-doc.height * scale) / 2, doc.width * scale, doc.height * scale);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.filter = "none";
+  // Brush paint lives on its own overlay so eraser strokes can remove paint
+  // (destination-out on the overlay only — never the photo underneath).
+  if (doc.strokes.length) {
+    const overlay = document.createElement("canvas");
+    overlay.width = outW;
+    overlay.height = outH;
+    const octx = overlay.getContext("2d");
+    if (octx) {
+      const drawStroke = (sctx: CanvasRenderingContext2D, stroke: (typeof doc.strokes)[number], erase: boolean) => {
+        if (stroke.points.length === 0) return;
+        sctx.save();
+        sctx.globalAlpha = stroke.opacity ?? 1;
+        sctx.globalCompositeOperation = erase ? "destination-out" : "source-over";
+        sctx.strokeStyle = erase ? "rgba(0,0,0,1)" : stroke.color;
+        sctx.lineWidth = Math.max(1, stroke.size * outW);
+        sctx.lineJoin = "round";
+        sctx.lineCap = "round";
+        sctx.beginPath();
+        stroke.points.forEach((p, i) => {
+          const x = p.x * outW;
+          const y = p.y * outH;
+          if (i === 0) sctx.moveTo(x, y);
+          else sctx.lineTo(x, y);
+        });
+        if (stroke.points.length === 1) {
+          const p = stroke.points[0];
+          sctx.moveTo(p.x * outW, p.y * outH);
+          sctx.lineTo(p.x * outW + 0.01, p.y * outH + 0.01);
+        }
+        sctx.stroke();
+        sctx.restore();
+      };
+      for (const s of doc.strokes) if (!s.erase) drawStroke(octx, s, false);
+      for (const s of doc.strokes) if (s.erase) drawStroke(octx, s, true);
+      ctx.drawImage(overlay, 0, 0);
+    }
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const t of doc.texts) {
+    ctx.fillStyle = t.color;
+    ctx.font = `700 ${Math.max(8, t.size * outW)}px sans-serif`;
+    ctx.fillText(t.text, t.x * outW, t.y * outH);
+  }
+  const vig = doc.vignette ?? 0;
+  if (vig > 0) {
+    const grad = ctx.createRadialGradient(
+      outW / 2, outH / 2, Math.min(outW, outH) * 0.35,
+      outW / 2, outH / 2, Math.max(outW, outH) * 0.72,
+    );
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(1, `rgba(0,0,0,${(clamp01(vig / 100) * 0.85).toFixed(3)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, outW, outH);
+  }
+  const crop = opts.applyCrop === false ? null : doc.crop;
+  if (!crop) return full;
+  const sx = Math.round(clamp01(crop.x) * outW);
+  const sy = Math.round(clamp01(crop.y) * outH);
+  const sw = Math.max(1, Math.round(clamp01(crop.width) * outW));
+  const sh = Math.max(1, Math.round(clamp01(crop.height) * outH));
+  const out = document.createElement("canvas");
+  out.width = sw;
+  out.height = sh;
+  const octx = out.getContext("2d");
+  if (!octx) return full;
+  octx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+  return out;
+}
+
+type ToolMode = "move" | "crop" | "brush" | "pick" | "pan";
+
+const FILTER_PRESETS: Array<{ name: string; adj: Partial<ImageAdjustments> }> = [
+  { name: "Vivid", adj: { saturation: 170, contrast: 115 } },
+  { name: "Mono", adj: { grayscale: 100, contrast: 110 } },
+  { name: "Warm", adj: { saturation: 120, brightness: 105, hue: -15, sepia: 35 } },
+  { name: "Faded", adj: { sepia: 20, contrast: 88, brightness: 108, saturation: 80 } },
+  { name: "Cool", adj: { saturation: 110, hue: 18 } },
+  { name: "Soft", adj: { contrast: 85, brightness: 110, blur: 0.6 } },
+  { name: "Dramatic", adj: { contrast: 150, saturation: 130, brightness: 92 } },
+];
+
+export default function MediaEditor({ visible = true }: { visible?: boolean }) {
+  const [doc, setDocState] = useState<MediaEditorState | null>(null);
+  const [msg, setMsg] = useState<string>("");
+  const [mode, setMode] = useState<ToolMode>("move");
+  const [brushColor, setBrushColor] = useState("#ff3b30");
+  const [brushSize, setBrushSize] = useState(0.012);
+  const [brushOpacity, setBrushOpacity] = useState(1);
+  const [editorTab, setEditorTab] = useState("adjust");
+  const [sidebarW, setSidebarW] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("struct.mediaEditor.sidebarWidth"));
+      return v >= 180 && v <= 420 ? v : 240;
+    } catch {
+      return 240;
+    }
+  });
+  const [textDraft, setTextDraft] = useState("");
+  const [pathDraft, setPathDraft] = useState("");
+  const [pathOpen, setPathOpen] = useState(false);
+  const [frameUrl, setFrameUrl] = useState<string | null>(null);
+  const [stripUrl, setStripUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [previewCrop, setPreviewCrop] = useState<CropRect | null>(null);
+  const [eraseMode, setEraseMode] = useState(false);
+  const [zoomPct, setZoomPct] = useState<number | null>(null);
+  const [videoSrc, setVideoSrc] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [rate, setRate] = useState(1);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+
+  // Keep the fullscreen button honest: sync with the browser/Electron
+  // fullscreen state, and make Escape reliably exit even if the platform
+  // fullscreen shortcut doesn't reach us.
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  // Hidden (user switched back to Chat mid-edit): pause playback so a
+  // hidden video doesn't keep playing sound nobody can see.
+  useEffect(() => {
+    if (!visible) {
+      videoRef.current?.pause();
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setPlaying(false);
+    }
+  }, [visible]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("struct.mediaEditor.sidebarWidth", String(sidebarW));
+    } catch {
+      /* storage unavailable: width just won't persist */
+    }
+  }, [sidebarW]);
+
+  const sidebarDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const docRef = useRef<MediaEditorState | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const historyRef = useRef<string[]>([]);
+  const dragRef = useRef<
+    | { kind: "crop"; start: { x: number; y: number } }
+    | { kind: "brush"; stroke: BrushStroke }
+    | { kind: "text"; index: number; dx: number; dy: number }
+    | { kind: "pan"; startX: number; startY: number; ox: number; oy: number }
+    | null
+  >(null);
+  const frameUrlRef = useRef<string | null>(null);
+  const sliderSnap = useRef<string | null>(null);
+
+  const setDoc = useCallback((next: MediaEditorState | null) => {
+    docRef.current = next;
+    setDocState(next);
+  }, []);
+
+  const redoRef = useRef<string[]>([]);
+  const [histLen, setHistLen] = useState(0);
+  const [redoLen, setRedoLen] = useState(0);
+  const bumpHist = useCallback(() => {
+    setHistLen(historyRef.current.length);
+    setRedoLen(redoRef.current.length);
+  }, []);
+
+  const pushHistory = useCallback(() => {
+    const cur = docRef.current;
+    if (!cur) return;
+    historyRef.current.push(JSON.stringify(cur));
+    if (historyRef.current.length > 40) historyRef.current.shift();
+    redoRef.current = [];
+    bumpHist();
+  }, [bumpHist]);
+
+  const undo = useCallback(() => {
+    const prev = historyRef.current.pop();
+    if (!prev) return;
+    const cur = docRef.current;
+    if (cur) redoRef.current.push(JSON.stringify(cur));
+    try {
+      setDoc(JSON.parse(prev) as MediaEditorState);
+    } catch {
+      /* corrupted snapshot: ignore */
+    }
+    bumpHist();
+  }, [bumpHist, setDoc]);
+
+  const redo = useCallback(() => {
+    const next = redoRef.current.pop();
+    if (!next) return;
+    const cur = docRef.current;
+    if (cur) historyRef.current.push(JSON.stringify(cur));
+    try {
+      setDoc(JSON.parse(next) as MediaEditorState);
+    } catch {
+      /* corrupted snapshot: ignore */
+    }
+    bumpHist();
+  }, [bumpHist, setDoc]);
+
+  /* ── Rendering (image) ─────────────────────────────────────────────── */
+  const drawDisplay = useCallback(() => {
+    const canvas = canvasRef.current;
+    const cur = docRef.current;
+    const img = imgRef.current;
+    if (!canvas || !cur || cur.kind !== "image" || !img) return;
+    const full = renderImageCanvas(cur, img, { applyCrop: false });
+    if (canvas.width !== full.width || canvas.height !== full.height) {
+      canvas.width = full.width;
+      canvas.height = full.height;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(full, 0, 0);
+    const crop = previewCrop ?? cur.crop;
+    if (crop) {
+      const x = crop.x * canvas.width;
+      const y = crop.y * canvas.height;
+      const w = crop.width * canvas.width;
+      const h = crop.height * canvas.height;
+      ctx.fillStyle = "rgba(0,0,0,0.5)";
+      ctx.fillRect(0, 0, canvas.width, y);
+      ctx.fillRect(0, y + h, canvas.width, canvas.height - y - h);
+      ctx.fillRect(0, y, x, h);
+      ctx.fillRect(x + w, y, canvas.width - x - w, h);
+      ctx.strokeStyle = "#ff3b30";
+      ctx.lineWidth = Math.max(1, canvas.width / 800);
+      ctx.strokeRect(x, y, w, h);
+    }
+  }, [previewCrop]);
+
+  useEffect(() => {
+    drawDisplay();
+  }, [doc, drawDisplay]);
+
+  /* ── Video helpers ─────────────────────────────────────────────────── */
+  const extractFrame = useCallback(async (path: string, atSecs: number): Promise<string | null> => {
+    const tmp = `${path}.struct-frame.jpg`;
+    const res = await runShell(
+      `ffmpeg -y -v error -ss ${atSecs} -i ${shQuote(path)} -frames:v 1 -q:v 2 ${shQuote(tmp)}`,
+      60,
+    );
+    if (res.exitCode !== 0) return null;
+    const b64 = await runShell(`base64 -w0 ${shQuote(tmp)}`, 30);
+    void invoke("fs_delete_file", { path: tmp }).catch(() => undefined);
+    if (b64.exitCode !== 0 || !b64.stdout.trim()) return null;
+    return `data:image/jpeg;base64,${b64.stdout.trim()}`;
+  }, []);
+
+  const probeVideo = useCallback(async (path: string) => {
+    const res = await runShell(
+      `ffprobe -v error -show_entries format=duration:stream=codec_type,width,height -of json ${shQuote(path)}`,
+      30,
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`ffprobe failed: ${(res.stderr || res.stdout).slice(0, 600)}`);
+    }
+    const parsed = JSON.parse(res.stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
+    };
+    const videoStream = parsed.streams?.find((s) => s.codec_type === "video");
+    return {
+      durationSecs: Number(parsed.format?.duration ?? 0),
+      width: videoStream?.width,
+      height: videoStream?.height,
+      hasAudio: (parsed.streams ?? []).some((s) => s.codec_type === "audio"),
+    };
+  }, []);
+
+  const buildFilmstrip = useCallback(async (path: string, durationSecs: number): Promise<string | null> => {
+    if (!(durationSecs > 0)) return null;
+    const fps = Math.max(0.05, 10 / durationSecs);
+    const tmp = `${path}.struct-strip.jpg`;
+    const res = await runShell(
+      `ffmpeg -y -v error -i ${shQuote(path)} -vf "fps=${fps.toFixed(4)},scale=384:-1,tile=10x1:padding=2:margin=2" -frames:v 1 ${shQuote(tmp)}`,
+      120,
+    );
+    if (res.exitCode !== 0) return null;
+    const b64 = await runShell(`base64 -w0 ${shQuote(tmp)}`, 30);
+    void invoke("fs_delete_file", { path: tmp }).catch(() => undefined);
+    if (b64.exitCode !== 0 || !b64.stdout.trim()) return null;
+    return `data:image/jpeg;base64,${b64.stdout.trim()}`;
+  }, []);
+
+  
+  const openPath = useCallback(
+    async (path: string): Promise<MediaEditorState> => {
+      const ext = extOf(path);
+      setMsg(`Opening ${path}…`);
+      setStripUrl(null);
+      setFrameUrl(null);
+      setVideoSrc(null);
+      setZoomPct(null);
+      setPlaying(false);
+      frameUrlRef.current = null;
+      historyRef.current = [];
+      if (IMAGE_EXTS.includes(ext)) {
+        const dataUrl = await invoke<string>("fs_read_file_base64", { path });
+        const img = await loadHtmlImage(dataUrl);
+        imgRef.current = img;
+        const next: MediaEditorImageState = {
+          kind: "image",
+          path,
+          width: img.naturalWidth || img.width,
+          height: img.naturalHeight || img.height,
+          adjustments: { ...DEFAULT_ADJUSTMENTS },
+          rotation: 0,
+          flipH: false,
+          flipV: false,
+          crop: null,
+          resizeWidth: null,
+          vignette: 0,
+          offset: { x: 0, y: 0 },
+          strokes: [],
+          texts: [],
+        };
+        setDoc(next);
+        setPathDraft(path);
+        setMsg(`Opened image ${next.width}x${next.height}.`);
+        return next;
+      }
+      if (VIDEO_EXTS.includes(ext)) {
+        imgRef.current = null;
+        const meta = await probeVideo(path);
+        const next: MediaEditorVideoState = {
+          kind: "video",
+          path,
+          durationSecs: meta.durationSecs,
+          width: meta.width,
+          height: meta.height,
+          trimStartSecs: 0,
+          trimEndSecs: meta.durationSecs,
+          currentSecs: 0,
+          adjustments: { ...DEFAULT_ADJUSTMENTS },
+          loop: false,
+          volume: 1,
+          offset: { x: 0, y: 0 },
+          exportSpeed: 1,
+          rotation: 0,
+          flipH: false,
+          flipV: false,
+          captionText: "",
+          captionEnabled: false,
+          hasAudio: meta.hasAudio,
+        };
+        setDoc(next);
+        setPathDraft(path);
+        setMsg(`Opened video (duration ${meta.durationSecs.toFixed(1)}s). Building filmstrip…`);
+        // Real playback: load the file as a data URL when reasonably small
+        // (file:// playback is blocked by webSecurity). Large files stay in
+        // filmstrip/frame mode.
+        try {
+          const st = await invoke<{ size?: number }>("fs_stat", { path });
+          const playable = ["mp4", "webm", "mov", "m4v"].includes(extOf(path));
+          if (playable && typeof st?.size === "number" && st.size <= 150 * 1024 * 1024) {
+            const dataUrl = await invoke<string>("fs_read_file_base64", { path });
+            if (docRef.current?.path === path) setVideoSrc(dataUrl);
+          } else if (playable) {
+            setMsg(`Video is large (${st?.size ? `${Math.round((st.size / 1024 / 1024) * 10) / 10} MB` : "size unknown"}) — using filmstrip mode instead of inline playback.`);
+          }
+        } catch {
+          /* playback unavailable: filmstrip mode below still works */
+        }
+        const strip = await buildFilmstrip(path, meta.durationSecs).catch(() => null);
+        if (strip) setStripUrl(strip);
+        const frame = await extractFrame(path, 0).catch(() => null);
+        frameUrlRef.current = frame;
+        setFrameUrl(frame);
+        if (docRef.current?.path === path) setMsg("Video ready — drag on the filmstrip to scrub; set trim points and export.");
+        return next;
+      }
+      throw new Error(`Unsupported file type ".${ext}" — open an image (${IMAGE_EXTS.join(", ")}) or video (${VIDEO_EXTS.join(", ")}).`);
+    },
+    [buildFilmstrip, extractFrame, probeVideo, setDoc],
+  );
+
+  const seekVideo = useCallback(
+    async (secs: number) => {
+      const cur = docRef.current;
+      if (!cur || cur.kind !== "video") return;
+      const t = clamp(secs, 0, Math.max(0, cur.durationSecs));
+      setDoc({ ...cur, currentSecs: t });
+      const el = videoRef.current;
+      if (el && el.src) {
+        try {
+          el.currentTime = t;
+        } catch {
+          /* element not ready: filmstrip frame below still updates */
+        }
+        return;
+      }
+      const frame = await extractFrame(cur.path, t).catch(() => null);
+      if (frame) {
+        frameUrlRef.current = frame;
+        setFrameUrl(frame);
+      }
+    },
+    [extractFrame, setDoc],
+  );
+
+  const togglePlay = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused) void el.play().catch(() => undefined);
+    else el.pause();
+  }, []);
+
+  /* ── Export funcs */
+  const exportImageTo = useCallback(
+    async (target: string, docToSave?: MediaEditorImageState): Promise<string> => {
+      const cur = docToSave ?? (docRef.current?.kind === "image" ? docRef.current : null);
+      const img = imgRef.current;
+      if (!cur || !img) throw new Error("No image is open.");
+      const canvas = renderImageCanvas(cur, img, { forExport: true, applyCrop: true });
+      await invoke("fs_write_file_base64", { path: target, dataUrl: canvas.toDataURL("image/png") });
+      return target;
+    },
+    [],
+  );
+
+  const exportVideoTrim = useCallback(
+    async (docToSave?: MediaEditorVideoState): Promise<string> => {
+      const cur = docToSave ?? (docRef.current?.kind === "video" ? docRef.current : null);
+      if (!cur) throw new Error("No video is open.");
+      const out = cur.path.replace(/\.[^.]+$/, ".trimmed.mp4");
+      const start = cur.trimStartSecs;
+      const dur = Math.max(0.1, cur.trimEndSecs - start);
+      // Bake the editor's adjustments into the export: color (eq/hue/
+      // desaturate/negate/boxblur), flips, rotation, caption, speed.
+      // (Sepia has no widely-available ffmpeg filter — preview-only.)
+      const va = cur.adjustments ?? DEFAULT_ADJUSTMENTS;
+      const vfParts: string[] = [];
+      if (va.brightness !== 100 || va.contrast !== 100 || va.saturation !== 100) {
+        vfParts.push(
+          `eq=brightness=${(((va.brightness ?? 100) - 100) / 100).toFixed(3)}:contrast=${((va.contrast ?? 100) / 100).toFixed(3)}:saturation=${((va.saturation ?? 100) / 100).toFixed(3)}`,
+        );
+      }
+      if (va.hue) vfParts.push(`hue=${va.hue}`);
+      if (va.grayscale && va.grayscale > 0) {
+        vfParts.push(`hue=s=${(1 - clamp01(va.grayscale / 100)).toFixed(3)}`);
+      }
+      if ((va.invert ?? 0) >= 50) vfParts.push("negate");
+      if (va.blur && va.blur > 0) vfParts.push(`boxblur=lr=${Math.max(1, Math.round(va.blur))}:lp=1`);
+      if (cur.flipH) vfParts.push("hflip");
+      if (cur.flipV) vfParts.push("vflip");
+      const turns = Math.round((((cur.rotation ?? 0) % 360) + 360) % 360 / 90) % 4;
+      for (let i = 0; i < turns; i++) vfParts.push("transpose=1");
+      if (cur.captionEnabled && cur.captionText.trim()) {
+        const esc = cur.captionText
+          .trim()
+          .replace(/\\/g, "\\\\")
+          .replace(/:/g, "\\:")
+          .replace(/'/g, "’")
+          .replace(/%/g, "\\%");
+        const fontPx = Math.max(14, Math.round((cur.height ?? 720) * 0.045));
+        vfParts.push(`drawtext=text='${esc}':x=(w-text_w)/2:y=h-text_h-24:fontsize=${fontPx}`);
+      }
+      const speed = cur.exportSpeed ?? 1;
+      if (speed !== 1) vfParts.push(`setpts=PTS/${speed}`);
+      const vf = vfParts.length ? `-vf ${shQuote(vfParts.join(","))} ` : "";
+      const audioFilter = speed !== 1 && cur.hasAudio ? `-filter:a atempo=${speed} ` : "";
+      const res = await runShell(
+        `ffmpeg -y -v error -ss ${start} -i ${shQuote(cur.path)} -t ${dur} ${vf}${audioFilter}-c:v libx264 -preset veryfast -crf 20 -c:a aac -movflags +faststart ${shQuote(out)}`,
+        900,
+      );
+      if (res.exitCode !== 0) {
+        throw new Error(`ffmpeg trim failed: ${(res.stderr || res.stdout).slice(0, 800)}`);
+      }
+      return out;
+    },
+    [],
+  );
+
+  /** Export the trimmed range as an animated GIF. */
+  const exportVideoGif = useCallback(async (): Promise<string> => {
+    const cur = docRef.current?.kind === "video" ? docRef.current : null;
+    if (!cur) throw new Error("No video is open.");
+    const out = cur.path.replace(/\.[^.]+$/, ".gif");
+    const dur = Math.max(0.1, cur.trimEndSecs - cur.trimStartSecs);
+    const res = await runShell(
+      `ffmpeg -y -v error -ss ${cur.trimStartSecs} -i ${shQuote(cur.path)} -t ${dur} -vf ${shQuote("fps=15,scale=480:-2")} -loop 0 ${shQuote(out)}`,
+      600,
+    );
+    if (res.exitCode !== 0) throw new Error(`GIF export failed: ${(res.stderr || res.stdout).slice(0, 800)}`);
+    return out;
+  }, []);
+
+  /** Extract the trimmed range's audio as an MP3. */
+  const exportVideoAudio = useCallback(async (): Promise<string> => {
+    const cur = docRef.current?.kind === "video" ? docRef.current : null;
+    if (!cur) throw new Error("No video is open.");
+    const out = cur.path.replace(/\.[^.]+$/, ".mp3");
+    const dur = Math.max(0.1, cur.trimEndSecs - cur.trimStartSecs);
+    const res = await runShell(
+      `ffmpeg -y -v error -ss ${cur.trimStartSecs} -i ${shQuote(cur.path)} -t ${dur} -vn -c:a libmp3lame -q:a 2 ${shQuote(out)}`,
+      600,
+    );
+    if (res.exitCode !== 0) throw new Error(`Audio extraction failed: ${(res.stderr || res.stdout).slice(0, 800)}`);
+    return out;
+  }, []);
+
+  /** Save the frame at the playhead as a JPEG next to the video. */
+  const extractFrameToFile = useCallback(
+    async (docToSave?: MediaEditorVideoState): Promise<string> => {
+      const cur = docToSave ?? (docRef.current?.kind === "video" ? docRef.current : null);
+      if (!cur) throw new Error("No video is open.");
+      const t = cur.currentSecs;
+      const out = cur.path.replace(/\.[^.]+$/, `-frame-${String(t.toFixed(2)).replace(".", "_")}s.jpg`);
+      const el = videoRef.current;
+      if (el && el.readyState >= 2 && el.videoWidth > 0) {
+        if (Math.abs(el.currentTime - t) > 0.01) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 800);
+            el.addEventListener("seeked", () => { clearTimeout(timer); resolve(); }, { once: true });
+            try { el.currentTime = t; } catch { clearTimeout(timer); resolve(); }
+          });
+        }
+        const c = document.createElement("canvas");
+        c.width = el.videoWidth;
+        c.height = el.videoHeight;
+        c.getContext("2d")?.drawImage(el, 0, 0);
+        await invoke("fs_write_file_base64", { path: out, dataUrl: c.toDataURL("image/jpeg", 0.9) });
+        return out;
+      }
+      const dataUrl = await extractFrame(cur.path, t);
+      if (!dataUrl) throw new Error(`Could not extract a frame at ${t.toFixed(2)}s.`);
+      await invoke("fs_write_file_base64", { path: out, dataUrl });
+      return out;
+    },
+    [extractFrame],
+  );
+
+  // Keep the <video> element's loop/volume in sync with editor state
+  // (manual controls and agent ops both write to the doc).
+  useEffect(() => {
+    const el = videoRef.current;
+    const cur = docRef.current;
+    if (!el || !cur || cur.kind !== "video") return;
+    el.loop = cur.loop;
+    el.volume = clamp01(cur.volume ?? 1);
+  }, [doc]);
+
+  const exportFile = useCallback(async (): Promise<string> => {
+    const cur = docRef.current;
+    if (!cur) throw new Error("Nothing is open in the media editor.");
+    if (cur.kind === "image") {
+      const ext = extOf(cur.path) || "png";
+      const target = cur.path.replace(/\.[^.]+$/, `.edited.${ext === "svg" || ext === "bmp" || ext === "avif" ? "png" : ext}`);
+      return exportImageTo(target, cur);
+    }
+    return exportVideoTrim(cur);
+  }, [exportImageTo, exportVideoTrim]);
+
+  
+  const applyOps = useCallback(
+    async (ops: MediaEditorOps): Promise<{ state: MediaEditorState; exportedPath?: string }> => {
+      const cur = docRef.current;
+      if (!cur) throw new Error("No media is open in the editor. Open a file first (media_editor_open).");
+      if (ops.undo) {
+        undo();
+        return { state: docRef.current ?? cur };
+      }
+      pushHistory();
+      let next: MediaEditorState;
+      if (ops.reset) {
+        next =
+          cur.kind === "image"
+            ? {
+                ...cur,
+                adjustments: { ...DEFAULT_ADJUSTMENTS },
+                rotation: 0,
+                flipH: false,
+                flipV: false,
+                crop: null,
+                resizeWidth: null,
+                vignette: 0,
+                offset: { x: 0, y: 0 },
+                strokes: [],
+                texts: [],
+              }
+            : {
+                ...cur,
+                trimStartSecs: 0,
+                trimEndSecs: cur.durationSecs,
+                currentSecs: 0,
+                adjustments: { ...DEFAULT_ADJUSTMENTS },
+                loop: false,
+                volume: 1,
+                offset: { x: 0, y: 0 },
+                exportSpeed: 1,
+                rotation: 0,
+                flipH: false,
+                flipV: false,
+                captionText: "",
+                captionEnabled: false,
+              };
+      } else if (cur.kind === "image") {
+        const a: ImageAdjustments = { ...cur.adjustments };
+        if (ops.adjustments) {
+          if (typeof ops.adjustments.brightness === "number") a.brightness = clamp(ops.adjustments.brightness, 0, 300);
+          if (typeof ops.adjustments.contrast === "number") a.contrast = clamp(ops.adjustments.contrast, 0, 300);
+          if (typeof ops.adjustments.saturation === "number") a.saturation = clamp(ops.adjustments.saturation, 0, 300);
+          if (typeof ops.adjustments.blur === "number") a.blur = clamp(ops.adjustments.blur, 0, 50);
+          if (typeof ops.adjustments.grayscale === "number") a.grayscale = clamp(ops.adjustments.grayscale, 0, 100);
+          if (typeof ops.adjustments.hue === "number") a.hue = clamp(ops.adjustments.hue, -360, 360);
+          if (typeof ops.adjustments.sepia === "number") a.sepia = clamp(ops.adjustments.sepia, 0, 100);
+          if (typeof ops.adjustments.invert === "number") a.invert = clamp(ops.adjustments.invert, 0, 100);
+        }
+        const rotation =
+          typeof ops.rotation === "number"
+            ? (((Math.round(ops.rotation / 90) * 90) % 360) + 360) % 360
+            : cur.rotation;
+        const crop =
+          ops.crop === undefined
+            ? cur.crop
+            : ops.crop === null
+              ? null
+              : {
+                  x: clamp01(ops.crop.x),
+                  y: clamp01(ops.crop.y),
+                  width: clamp01(ops.crop.width),
+                  height: clamp01(ops.crop.height),
+                };
+        const texts = [...cur.texts];
+        if (ops.addText?.text) {
+          texts.push({
+            text: ops.addText.text,
+            x: clamp01(ops.addText.x),
+            y: clamp01(ops.addText.y),
+            size: clamp(ops.addText.size || 0.06, 0.005, 1),
+            color: ops.addText.color || "#ffffff",
+          });
+        }
+        const strokes = [...cur.strokes];
+        if (ops.addStroke && ops.addStroke.points.length > 0) {
+          strokes.push({
+            color: ops.addStroke.color || "#ff3b30",
+            size: clamp(ops.addStroke.size || 0.012, 0.001, 0.5),
+            points: ops.addStroke.points.map((p) => ({ x: clamp01(p.x), y: clamp01(p.y) })),
+            erase: ops.addStroke.erase === true,
+            opacity:
+              typeof ops.addStroke.opacity === "number" ? clamp01(ops.addStroke.opacity) : undefined,
+          });
+        }
+        next = {
+          ...cur,
+          adjustments: a,
+          rotation,
+          flipH: typeof ops.flipH === "boolean" ? ops.flipH : cur.flipH,
+          flipV: typeof ops.flipV === "boolean" ? ops.flipV : cur.flipV,
+          crop: crop && (crop.width <= 0.005 || crop.height <= 0.005) ? null : crop,
+          resizeWidth:
+            ops.resizeWidth === undefined
+              ? cur.resizeWidth
+              : ops.resizeWidth === null
+                ? null
+                : clamp(Math.round(ops.resizeWidth), 16, 16000),
+          vignette: typeof ops.vignette === "number" ? clamp(ops.vignette, 0, 100) : cur.vignette,
+          offset: ops.offset
+            ? { x: clamp(ops.offset.x, -2400, 2400), y: clamp(ops.offset.y, -2400, 2400) }
+            : cur.offset,
+          strokes: ops.clearStrokes ? [] : strokes,
+          texts: ops.clearTexts ? [] : texts,
+        };
+      } else {
+        const va: ImageAdjustments = { ...(cur.adjustments ?? DEFAULT_ADJUSTMENTS) };
+        if (ops.adjustments) {
+          if (typeof ops.adjustments.brightness === "number") va.brightness = clamp(ops.adjustments.brightness, 0, 300);
+          if (typeof ops.adjustments.contrast === "number") va.contrast = clamp(ops.adjustments.contrast, 0, 300);
+          if (typeof ops.adjustments.saturation === "number") va.saturation = clamp(ops.adjustments.saturation, 0, 300);
+          if (typeof ops.adjustments.hue === "number") va.hue = clamp(ops.adjustments.hue, -360, 360);
+          if (typeof ops.adjustments.sepia === "number") va.sepia = clamp(ops.adjustments.sepia, 0, 100);
+          if (typeof ops.adjustments.invert === "number") va.invert = clamp(ops.adjustments.invert, 0, 100);
+          if (typeof ops.adjustments.grayscale === "number") va.grayscale = clamp(ops.adjustments.grayscale, 0, 100);
+          if (typeof ops.adjustments.blur === "number") va.blur = clamp(ops.adjustments.blur, 0, 50);
+        }
+        const trimStart =
+          typeof ops.trimStartSecs === "number" ? clamp(ops.trimStartSecs, 0, cur.durationSecs) : cur.trimStartSecs;
+        const trimEnd =
+          typeof ops.trimEndSecs === "number" ? clamp(ops.trimEndSecs, 0, cur.durationSecs) : cur.trimEndSecs;
+        next = {
+          ...cur,
+          adjustments: va,
+          trimStartSecs: Math.min(trimStart, trimEnd),
+          trimEndSecs: Math.max(trimStart, trimEnd),
+          currentSecs: typeof ops.seekSecs === "number" ? clamp(ops.seekSecs, 0, cur.durationSecs) : cur.currentSecs,
+          loop: typeof ops.loop === "boolean" ? ops.loop : cur.loop,
+          volume: typeof ops.volume === "number" ? clamp01(ops.volume) : cur.volume,
+          exportSpeed:
+            typeof ops.exportSpeed === "number" ? clamp(ops.exportSpeed, 0.5, 2) : cur.exportSpeed,
+          rotation:
+            typeof ops.rotation === "number"
+              ? (((Math.round(ops.rotation / 90) * 90) % 360) + 360) % 360
+              : cur.rotation,
+          flipH: typeof ops.flipH === "boolean" ? ops.flipH : cur.flipH,
+          flipV: typeof ops.flipV === "boolean" ? ops.flipV : cur.flipV,
+          captionText: typeof ops.captionText === "string" ? ops.captionText : cur.captionText,
+          captionEnabled:
+            typeof ops.captionEnabled === "boolean" ? ops.captionEnabled : cur.captionEnabled,
+          offset: ops.offset
+            ? { x: clamp(ops.offset.x, -2400, 2400), y: clamp(ops.offset.y, -2400, 2400) }
+            : cur.offset,
+        };
+      }
+      setDoc(next);
+      let exportedPath: string | undefined;
+      if (next.kind === "video" && typeof ops.seekSecs === "number") {
+        await seekVideo(next.currentSecs);
+      }
+      if (ops.extractFrame && next.kind === "video") {
+        exportedPath = await extractFrameToFile(next);
+      }
+      if (ops.exportFile) {
+        exportedPath = (await exportFile()) ?? exportedPath;
+      }
+      return { state: next, exportedPath };
+    },
+    [exportFile, extractFrameToFile, pushHistory, seekVideo, setDoc, undo],
+  );
+
+  const snapshotDataUrl = useCallback(async (): Promise<string | null> => {
+    const cur = docRef.current;
+    if (!cur) return null;
+    if (cur.kind === "video") {
+      // Prefer capturing the live <video> element (always current, no
+      // ffmpeg round-trip); fall back to the extracted ffmpeg frame.
+      const el = videoRef.current;
+      if (el && el.readyState >= 2 && el.videoWidth > 0) {
+        const s = Math.min(1, 1600 / Math.max(el.videoWidth, el.videoHeight));
+        const c = document.createElement("canvas");
+        c.width = Math.round(el.videoWidth * s);
+        c.height = Math.round(el.videoHeight * s);
+        c.getContext("2d")?.drawImage(el, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", 0.85);
+      }
+      return frameUrlRef.current;
+    }
+    const img = imgRef.current;
+    if (!img) return null;
+    const canvas = renderImageCanvas(cur, img, { forExport: true, applyCrop: true });
+    const maxSide = Math.max(canvas.width, canvas.height);
+    if (maxSide > 1600) {
+      const s = 1600 / maxSide;
+      const small = document.createElement("canvas");
+      small.width = Math.round(canvas.width * s);
+      small.height = Math.round(canvas.height * s);
+      small.getContext("2d")?.drawImage(canvas, 0, 0, small.width, small.height);
+      return small.toDataURL("image/jpeg", 0.85);
+    }
+    return canvas.toDataURL("image/jpeg", 0.85);
+  }, []);
+
+  /* ── Register with the agent bridge */
+  useEffect(() => {
+    const api: MediaEditorApi = {
+      open: (path) => openPath(path),
+      getState: () => docRef.current,
+      snapshotDataUrl,
+      applyOps,
+      exportFile,
+    };
+    registerMediaEditorApi(api);
+    const pending = consumePendingMediaPath();
+    if (pending) {
+      // Async file load (status goes through setMsg inside openPath).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      void openPath(pending).catch((e) => setMsg(e instanceof Error ? e.message : String(e)));
+    }
+    const unsub = subscribeMediaEditorOpen((path) => {
+      void openPath(path).catch((e) => setMsg(e instanceof Error ? e.message : String(e)));
+    });
+    return () => {
+      registerMediaEditorApi(null);
+      unsub();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ── Pointer editing (image)*/
+  const fracFromEvent = (e: React.PointerEvent): { x: number; y: number } | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    return {
+      x: clamp01((e.clientX - rect.left) / rect.width),
+      y: clamp01((e.clientY - rect.top) / rect.height),
+    };
+  };
+
+  /* ── Pan by offset (drag the media itself around its stage) ──────── */
+  const beginPan = (e: React.PointerEvent) => {
+    const cur = docRef.current;
+    if (!cur) return;
+    dragRef.current = {
+      kind: "pan",
+      startX: e.clientX,
+      startY: e.clientY,
+      ox: cur.offset.x,
+      oy: cur.offset.y,
+    };
+    setIsPanning(true);
+  };
+
+  const updatePan = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    const cur = docRef.current;
+    if (drag?.kind !== "pan" || !cur) return;
+    setDoc({
+      ...cur,
+      offset: {
+        x: clamp(drag.ox + (e.clientX - drag.startX), -2400, 2400),
+        y: clamp(drag.oy + (e.clientY - drag.startY), -2400, 2400),
+      },
+    });
+  };
+
+  const endPan = () => {
+    if (dragRef.current?.kind === "pan") {
+      dragRef.current = null;
+      setIsPanning(false);
+    }
+  };
+
+  const resetOffset = () => {
+    const cur = docRef.current;
+    if (!cur) return;
+    pushHistory();
+    setDoc({ ...cur, offset: { x: 0, y: 0 } });
+  };
+
+  const onCanvasPointerDown = (e: React.PointerEvent) => {
+    const cur = docRef.current;
+    if (!cur || cur.kind !== "image") return;
+    const p = fracFromEvent(e);
+    if (!p) return;
+    try {
+      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic/non-primary pointer: drag tracking still works via bubbling */
+    }
+    if (mode === "pan") {
+      e.stopPropagation();
+      beginPan(e);
+      return;
+    }
+    if (mode === "pick") {
+      const img = imgRef.current;
+      const canvas = canvasRef.current;
+      if (img && canvas) {
+        const rendered = renderImageCanvas(cur, img, { applyCrop: false });
+        const px = clamp(Math.round(p.x * (rendered.width - 1)), 0, rendered.width - 1);
+        const py = clamp(Math.round(p.y * (rendered.height - 1)), 0, rendered.height - 1);
+        const data = rendered.getContext("2d")?.getImageData(px, py, 1, 1).data;
+        if (data) {
+          const hex = `#${[data[0], data[1], data[2]].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+          setBrushColor(hex);
+          setMsg(`Picked color ${hex} — brush updated.`);
+          setMode("brush");
+        }
+      }
+      return;
+    }
+    if (mode === "crop") {
+      dragRef.current = { kind: "crop", start: p };
+      setPreviewCrop({ x: p.x, y: p.y, width: 0, height: 0 });
+    } else if (mode === "brush") {
+      pushHistory();
+      dragRef.current = {
+        kind: "brush",
+        stroke: { color: brushColor, size: brushSize, points: [p], erase: eraseMode, opacity: brushOpacity },
+      };
+    } else {
+      // move: grab a text overlay if close enough, otherwise pan the
+      // image itself around the stage (canvas-style dragging).
+      const idx = cur.texts.findIndex((t) => Math.hypot(t.x - p.x, t.y - p.y) < 0.08);
+      if (idx >= 0) {
+        pushHistory();
+        dragRef.current = { kind: "text", index: idx, dx: p.x - cur.texts[idx].x, dy: p.y - cur.texts[idx].y };
+      } else {
+        beginPan(e);
+      }
+    }
+  };
+
+  const onCanvasPointerMove = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (drag?.kind === "pan") {
+      updatePan(e);
+      return;
+    }
+    const cur = docRef.current;
+    if (!drag || !cur || cur.kind !== "image") return;
+    const p = fracFromEvent(e);
+    if (!p) return;
+    if (drag.kind === "crop") {
+      const { start } = drag;
+      setPreviewCrop({
+        x: Math.min(start.x, p.x),
+        y: Math.min(start.y, p.y),
+        width: Math.abs(p.x - start.x),
+        height: Math.abs(p.y - start.y),
+      });
+    } else if (drag.kind === "brush") {
+      drag.stroke.points.push(p);
+      setDoc({ ...cur, strokes: [...cur.strokes, drag.stroke] });
+    } else if (drag.kind === "text") {
+      const texts = cur.texts.map((t, i) =>
+        i === drag.index ? { ...t, x: clamp01(p.x - drag.dx), y: clamp01(p.y - drag.dy) } : t,
+      );
+      setDoc({ ...cur, texts });
+    }
+  };
+
+  const onCanvasPointerUp = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (drag?.kind === "pan") setIsPanning(false);
+    const cur = docRef.current;
+    if (!drag || !cur || cur.kind !== "image") return;
+    if (drag.kind === "crop") {
+      const crop = previewCrop;
+      setPreviewCrop(null);
+      if (crop && crop.width > 0.01 && crop.height > 0.01) {
+        pushHistory();
+        setDoc({ ...cur, crop });
+      }
+    }
+    // brush/text already mutated doc live; history was pushed on pointerdown.
+  };
+
+  /* ── Manual actions */
+  const openKind = async (kind: "image" | "video") => {
+    const paths = await openDialog({
+      title: kind === "image" ? "Open image in editor" : "Open video in editor",
+      multiple: false,
+      filters: [
+        {
+          name: kind === "image" ? "Images" : "Videos",
+          extensions: kind === "image" ? IMAGE_EXTS : VIDEO_EXTS,
+        },
+      ],
+    });
+    if (paths[0]) {
+      setPathDraft(paths[0]);
+      void runOpen(paths[0]);
+    }
+  };
+
+  const manualOpen = async () => {
+    const paths = await openDialog({
+      title: "Open media in editor",
+      multiple: false,
+      filters: [
+        { name: "Media", extensions: [...IMAGE_EXTS, ...VIDEO_EXTS] },
+        { name: "All files", extensions: ["*"] },
+      ],
+    });
+    if (paths[0]) {
+      setPathDraft(paths[0]);
+      void runOpen(paths[0]);
+    }
+  };
+
+  const runOpen = async (path: string) => {
+    setBusy(true);
+    try {
+      await openPath(path);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const adjust = (patch: Partial<ImageAdjustments>, commitHistory: boolean) => {
+    const cur = docRef.current;
+    if (!cur || cur.kind !== "image") return;
+    if (commitHistory) pushHistory();
+    setDoc({ ...cur, adjustments: { ...cur.adjustments, ...patch } });
+  };
+
+  const act = (fn: (cur: MediaEditorImageState) => MediaEditorImageState) => {
+    const cur = docRef.current;
+    if (!cur || cur.kind !== "image") return;
+    pushHistory();
+    setDoc(fn(cur));
+  };
+
+  const saveImage = useCallback(
+    async (overwrite: boolean) => {
+      const cur = docRef.current;
+      if (!cur || cur.kind !== "image") return;
+      setBusy(true);
+      try {
+        let target = cur.path;
+        if (!overwrite) {
+          const chosen = await saveDialog({
+            title: "Save edited image",
+            defaultPath: cur.path.replace(/\.[^.]+$/, ".edited.png"),
+          });
+          if (!chosen) return;
+          target = chosen;
+        }
+        const saved = await exportImageTo(target, cur);
+        setMsg(`Saved to ${saved}`);
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [exportImageTo],
+  );
+
+  const saveVideo = useCallback(async () => {
+    setBusy(true);
+    try {
+      const out = await exportVideoTrim();
+      setMsg(`Exported trim to ${out}`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [exportVideoTrim]);
+
+  const addTextManual = () => {
+    const cur = docRef.current;
+    if (!cur || cur.kind !== "image" || !textDraft.trim()) return;
+    pushHistory();
+    setDoc({
+      ...cur,
+      texts: [...cur.texts, { text: textDraft.trim(), x: 0.5, y: 0.5, size: 0.06, color: brushColor }],
+    });
+    setTextDraft("");
+  };
+
+
+  // Editor shortcuts (ignored while typing in inputs): Ctrl+Z/Y undo/redo,
+  // Ctrl+S save/export, Space play-pause, arrows seek/nudge, V/H/C/B/I tools.
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const editable =
+        !!target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && key === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (mod && key === "s") {
+        e.preventDefault();
+        const cur = docRef.current;
+        if (cur?.kind === "image") void saveImage(true);
+        else if (cur?.kind === "video") void saveVideo();
+        return;
+      }
+      if (editable || mod) return;
+      if (typeof target?.getAttribute === "function" && target.getAttribute("role") === "separator") return;
+      const cur = docRef.current;
+      if (!cur) return;
+      if (cur.kind === "video") {
+        if (e.key === " ") {
+          e.preventDefault();
+          togglePlay();
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          void seekVideo(cur.currentSecs - (e.shiftKey ? 1 / 30 : 1));
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          void seekVideo(cur.currentSecs + (e.shiftKey ? 1 / 30 : 1));
+        }
+        return;
+      }
+      switch (key) {
+        case "v":
+          setMode("move");
+          break;
+        case "h":
+          setMode("pan");
+          break;
+        case "c":
+          setMode("crop");
+          break;
+        case "b":
+          setMode("brush");
+          break;
+        case "i":
+          setMode("pick");
+          break;
+        case "arrowleft":
+          e.preventDefault();
+          setDoc({ ...cur, offset: { x: cur.offset.x - 10, y: cur.offset.y } });
+          break;
+        case "arrowright":
+          e.preventDefault();
+          setDoc({ ...cur, offset: { x: cur.offset.x + 10, y: cur.offset.y } });
+          break;
+        case "arrowup":
+          e.preventDefault();
+          setDoc({ ...cur, offset: { x: cur.offset.x, y: cur.offset.y - 10 } });
+          break;
+        case "arrowdown":
+          e.preventDefault();
+          setDoc({ ...cur, offset: { x: cur.offset.x, y: cur.offset.y + 10 } });
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, undo, redo, seekVideo, saveImage, saveVideo, togglePlay, setDoc]);
+
+  const img = doc?.kind === "image" ? doc : null;
+  const vid = doc?.kind === "video" ? doc : null;
+  const vidAdj = vid?.adjustments ?? DEFAULT_ADJUSTMENTS;
+  const videoCssFilter = `brightness(${vidAdj.brightness}%) contrast(${vidAdj.contrast}%) saturate(${vidAdj.saturation}%) hue-rotate(${vidAdj.hue}deg) sepia(${vidAdj.sepia}%) grayscale(${vidAdj.grayscale}%) invert(${vidAdj.invert}%) blur(${vidAdj.blur}px)`;
+
+  // In-editor navbar tabs: select the tool mode (image) or jump the sidebar
+  // to the relevant section.
+  const navTabs: Array<{ id: string; label: string; target: string; mode?: ToolMode }> = img
+    ? [
+        { id: "adjust", label: "Adjust", target: "ed-adjust", mode: "move" },
+        { id: "crop", label: "Crop", target: "ed-tool", mode: "crop" },
+        { id: "draw", label: "Draw", target: "ed-brush", mode: "brush" },
+        { id: "transform", label: "Transform", target: "ed-transform", mode: "move" },
+      ]
+    : vid
+      ? [
+          { id: "trim", label: "Trim", target: "ed-vtrim" },
+          { id: "color", label: "Color", target: "ed-vcolor" },
+          { id: "export", label: "Export", target: "ed-vexport" },
+        ]
+      : [];
+  const activeTab = navTabs.some((t) => t.id === editorTab) ? editorTab : navTabs[0]?.id;
+  const gotoTab = (tab: { id: string; target: string; mode?: ToolMode }) => {
+    setEditorTab(tab.id);
+    if (tab.mode) setMode(tab.mode);
+    document.getElementById(tab.target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-(--bg-panel) rounded-2xl" aria-label="Media editor">
+      {/* Header */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-(--border) px-3 py-2">
+        <button
+          type="button"
+          onClick={() => void manualOpen()}
+          className="rounded bg-(--fill-1) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-2)"
+        >
+          Image/Video
+        </button>
+        <button
+          type="button"
+          aria-expanded={pathOpen}
+          aria-label="Toggle file path input"
+          onClick={() => setPathOpen((v) => !v)}
+          title="File path"
+          className={`flex items-center gap-1 rounded px-2 py-1.5 text-[11.5px] transition ${pathOpen ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"}`}
+        >
+          Path{" "}
+          <span aria-hidden className={`text-[8px] opacity-60 transition-transform duration-200 ${pathOpen ? "rotate-180" : ""}`}>▼</span>
+        </button>
+        {img && (
+          <>
+            <button type="button" onClick={() => void saveImage(false)} disabled={busy} className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50">
+              Save as…
+            </button>
+            <button type="button" onClick={() => void saveImage(true)} disabled={busy} className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50">
+              Save (overwrite)
+            </button>
+          </>
+        )}
+        {vid && (
+          <button type="button" onClick={() => void saveVideo()} disabled={busy} className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50">
+            Export trim…
+          </button>
+        )}
+      </div>
+
+      {/* In-editor navbar: mode tabs (drive tool + jump sidebar section),
+          zoom/transport, current file, undo/redo, re-center. */}
+      <nav
+        aria-label="Editor navigation"
+        className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-(--border) px-3 py-1.5"
+      >
+        {navTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            aria-pressed={activeTab === tab.id}
+            onClick={() => gotoTab(tab)}
+            className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+              activeTab === tab.id
+                ? "bg-(--fill-2) text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+        {img && (
+          <>
+            <span className="mx-1 h-4 w-px bg-white/10" />
+            <span className="text-[10px] text-[var(--text-muted)]">Zoom</span>
+            {(
+              [
+                ["Fit", null],
+                ["100%", 100],
+                ["200%", 200],
+              ] as Array<[string, number | null]>
+            ).map(([label, v]) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={zoomPct === v}
+                aria-label={`Zoom ${label}`}
+                onClick={() => setZoomPct(v)}
+                className={`rounded px-2 py-0.5 text-[10.5px] transition ${zoomPct === v ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </>
+        )}
+        {vid && (
+          <>
+            <span className="mx-1 h-4 w-px bg-white/10" />
+            <button
+              type="button"
+              aria-label={playing ? "Pause video" : "Play video"}
+              onClick={togglePlay}
+              className="rounded bg-(--fill-2) px-2.5 py-1 text-[11px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+            >
+              {playing ? "Pause" : "Play"}
+            </button>
+            <span className="tabular-nums text-[10.5px] text-[var(--text-muted)]">
+              {vid.currentSecs.toFixed(1)}s / {vid.durationSecs.toFixed(1)}s
+            </span>
+          </>
+        )}
+        <span
+          className="min-w-0 flex-1 truncate text-center text-[11px] text-[var(--text-muted)]"
+          title={doc?.path}
+        >
+          {doc ? doc.path.split(/[\\/]/).pop() : "No media open"}
+        </span>
+        <button
+          type="button"
+          aria-label="Undo edit"
+          title="Undo (Ctrl+Z)"
+          disabled={histLen === 0}
+          onClick={() => undo()}
+          className="rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          ↩ Undo
+        </button>
+        <button
+          type="button"
+          aria-label="Redo edit"
+          title="Redo (Ctrl+Shift+Z)"
+          disabled={redoLen === 0}
+          onClick={() => redo()}
+          className="rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          ↪ Redo
+        </button>
+        <button
+          type="button"
+          aria-label="Re-center media"
+          title="Re-center media (or double-click it)"
+          onClick={resetOffset}
+          className="rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+        >
+          ⌖
+        </button>
+      </nav>
+
+      {/* File-path slide-in: stays closed until pulled open via the Path toggle. */}
+      <div
+        className={`shrink-0 overflow-hidden transition-[max-height,opacity] duration-200 ease-out ${pathOpen ? "max-h-14 opacity-100" : "max-h-0 opacity-0"}`}
+        aria-hidden={!pathOpen}
+      >
+        <div className="flex items-center gap-2 border-b border-(--border) bg-(--bg-panel) px-3 py-2">
+          <input
+            value={pathDraft}
+            onChange={(e) => setPathDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && pathDraft.trim()) void runOpen(pathDraft.trim());
+            }}
+            placeholder="Paste a media file path and press Enter"
+            spellCheck={false}
+            aria-label="Media file path"
+            tabIndex={pathOpen ? 0 : -1}
+            className="min-w-40 flex-1 rounded bg-(--fill-1) px-2 py-1.5 text-[11.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+          />
+          <button
+            type="button"
+            disabled={!pathDraft.trim()}
+            onClick={() => void runOpen(pathDraft.trim())}
+            className="rounded bg-(--fill-2) px-4.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50"
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1">
+        {/* Stage */}
+        <div
+          ref={scrollRef}
+          style={{
+            backgroundImage: "radial-gradient(circle, rgba(255,255,255,0.055) 1px, transparent 1px)",
+            backgroundSize: "22px 22px",
+          }}
+          onPointerDown={(e) => {
+            // Dragging the stage background always moves the media itself
+            // (canvas tool modes stopPropagation in the Pan tool; content
+            // clicks are excluded by the target check).
+            if (e.target !== e.currentTarget) return;
+            beginPan(e);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              /* synthetic pointer: bubbling still tracks the drag */
+            }
+          }}
+          onPointerMove={(e) => updatePan(e)}
+          onPointerUp={() => endPan()}
+          onDoubleClick={(e) => {
+            if (e.target === e.currentTarget) resetOffset();
+          }}
+          className={`flex min-h-0 min-w-0 flex-1 overflow-auto p-4 [overscroll-behavior:contain] ${isPanning ? "cursor-grabbing" : ""}`}
+        >
+          {!doc && (
+            <div className="m-auto flex w-full max-w-md flex-col items-center gap-4 rounded-xl border border-(--border) bg-(--bg-elevated)/80 px-6 py-8 text-center shadow-xl">
+              <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-(--fill-2)">
+                  <IoImageOutline size={18} />
+                </span>
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-(--fill-2)">
+                  <IoVideocamOutline size={18} />
+                </span>
+              </div>
+              <div>
+                <p className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">Media editor</p>
+                <p className="m-0 mt-1 text-[12px] leading-5 text-[var(--text-muted)]">
+                  Open an image to crop, adjust, draw and add text — or a video to play,
+                  scrub the filmstrip and trim it. You can also just ask in the dock
+                  below; a vision agent edits this same canvas and verifies with snapshots.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void openKind("image")}
+                  className="rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+                >
+                  Open image…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openKind("video")}
+                  className="rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+                >
+                  Open video…
+                </button>
+              </div>
+            </div>
+          )}
+          {img && (
+            <canvas
+              ref={canvasRef}
+              onPointerDown={onCanvasPointerDown}
+              onPointerMove={onCanvasPointerMove}
+              onPointerUp={onCanvasPointerUp}
+              style={{
+                transform: `translate(${img.offset.x}px, ${img.offset.y}px)`,
+                ...(zoomPct
+                  ? { width: `${zoomPct}%`, height: "auto" as const, maxWidth: "none", maxHeight: "none" }
+                  : {}),
+              }}
+              onDoubleClick={resetOffset}
+              className={`m-auto max-h-full max-w-full touch-none rounded-[4px] shadow-lg ring-1 ring-white/10 ${isPanning ? "cursor-grabbing" : mode === "pan" ? "cursor-grab" : mode === "brush" || mode === "crop" || mode === "pick" ? "cursor-crosshair" : "cursor-move"}`}
+              aria-label="Image canvas"
+            />
+          )}
+          {vid && (
+            <div
+              ref={stageRef}
+              style={{ transform: `translate(${vid.offset.x}px, ${vid.offset.y}px)` }}
+              className="media-stage-fullscreen m-auto flex h-full max-h-full w-full max-w-5xl flex-col gap-3"
+            >
+              <div
+                className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded bg-black/50 ${isPanning ? "cursor-grabbing" : "cursor-grab"}`}
+                onPointerDown={(e) => beginPan(e)}
+                onDoubleClick={resetOffset}
+                title="Drag to move the video in the stage (double-click re-centers)"
+              >
+              {videoSrc ? (
+                <video
+                  ref={videoRef}
+                  src={videoSrc}
+                  poster={frameUrl ?? undefined}
+                  muted={muted}
+                  playsInline
+                  preload="metadata"
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.playbackRate = rate;
+                  }}
+                  onTimeUpdate={(e) => {
+                    const t = e.currentTarget.currentTime;
+                    const cur = docRef.current;
+                    if (cur?.kind === "video" && Math.abs(t - cur.currentSecs) > 0.08) {
+                      setDoc({ ...cur, currentSecs: t });
+                    }
+                  }}
+                  style={{ filter: videoCssFilter }}
+                  className="h-full w-auto max-w-full object-contain"
+                  aria-label="Video preview"
+                />
+              ) : frameUrl ? (
+                <img src={frameUrl} alt="Current video frame" style={{ filter: videoCssFilter }} className="h-full w-auto max-w-full object-contain" />
+              ) : (
+                <div className="flex h-40 items-center justify-center rounded bg-(--fill-1) text-[11.5px] text-[var(--text-faint)]">
+                  {busy ? "Extracting frame…" : "No frame yet"}
+                </div>
+              )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label={playing ? "Pause video" : "Play video"}
+                  onClick={() => {
+                    const el = videoRef.current;
+                    if (!el) return;
+                    if (el.paused) void el.play().catch(() => undefined);
+                    else el.pause();
+                  }}
+                  className="rounded bg-(--fill-2) px-2.5 py-1 text-[11px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+                >
+                  {playing ? "Pause" : "Play"}
+                </button>
+                <button type="button" aria-label="Step back 1 second" onClick={() => void seekVideo(vid.currentSecs - 1)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">-1s</button>
+                <button type="button" aria-label="Step forward 1 second" onClick={() => void seekVideo(vid.currentSecs + 1)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">+1s</button>
+                <button type="button" aria-label="Step back one frame" onClick={() => void seekVideo(vid.currentSecs - 1 / 30)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">−1f</button>
+                <button type="button" aria-label="Step forward one frame" onClick={() => void seekVideo(vid.currentSecs + 1 / 30)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">+1f</button>
+                <button type="button" aria-label="Go to start" onClick={() => void seekVideo(0)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">|◀</button>
+                <input
+                  type="range"
+                  min={0}
+                  max={vid.durationSecs || 0}
+                  step={0.05}
+                  value={vid.currentSecs}
+                  aria-label="Seek"
+                  className="min-w-24 flex-1"
+                  onChange={(e) => void seekVideo(Number(e.target.value))}
+                />
+                <select
+                  value={rate}
+                  aria-label="Playback speed"
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setRate(v);
+                    if (videoRef.current) videoRef.current.playbackRate = v;
+                  }}
+                  className="ui-select-ghost text-[11px]"
+                >
+                  {[0.5, 1, 1.5, 2].map((r) => (
+                    <option key={r} value={r}>{r}×</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  aria-pressed={muted}
+                  onClick={() => setMuted((v) => !v)}
+                  className={`rounded px-2 py-1 text-[11px] transition ${muted ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
+                >
+                  {muted ? "Muted" : "Sound"}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round((vid.volume ?? 1) * 100)}
+                  aria-label="Volume"
+                  className="w-20"
+                  onChange={(e) => setDoc({ ...vid, volume: Number(e.target.value) / 100 })}
+                />
+                <button
+                  type="button"
+                  aria-pressed={vid.loop}
+                  aria-label="Toggle loop playback"
+                  onClick={() => setDoc({ ...vid, loop: !vid.loop })}
+                  className={`rounded px-2 py-1 text-[11px] transition ${vid.loop ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
+                >
+                  Loop
+                </button>
+                {isFullscreen ? (
+                  <button
+                    type="button"
+                    aria-label="Exit fullscreen"
+                    onClick={() => void document.exitFullscreen().catch(() => undefined)}
+                    className="rounded bg-(--fill-2) px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+                  >
+                    Exit fullscreen
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="Fullscreen video"
+                    onClick={() => void stageRef.current?.requestFullscreen().catch(() => undefined)}
+                    className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                  >
+                    Fullscreen
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Set trim start at playhead"
+                  onClick={() => setDoc({ ...vid, trimStartSecs: Math.min(vid.currentSecs, vid.trimEndSecs) })}
+                  className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                >
+                  Set start here
+                </button>
+                <button
+                  type="button"
+                  aria-label="Set trim end at playhead"
+                  onClick={() => setDoc({ ...vid, trimEndSecs: Math.max(vid.currentSecs, vid.trimStartSecs) })}
+                  className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                >
+                  Set end here
+                </button>
+                <button
+                  type="button"
+                  aria-label="Extract frame at playhead"
+                  onClick={() =>
+                    void (async () => {
+                      try {
+                        const out = await extractFrameToFile(vid);
+                        setMsg(`Frame saved to ${out}`);
+                      } catch (e) {
+                        setMsg(e instanceof Error ? e.message : String(e));
+                      }
+                    })()
+                  }
+                  className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                >
+                  Save frame
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset trim to full video"
+                  onClick={() => setDoc({ ...vid, trimStartSecs: 0, trimEndSecs: vid.durationSecs })}
+                  className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                >
+                  Full range
+                </button>
+              </div>
+              {stripUrl ? (
+                <div className="relative h-14 shrink-0 overflow-hidden rounded-lg bg-black/40">
+                  <img
+                    src={stripUrl}
+                    alt="Video filmstrip — click to seek"
+                    className="h-full w-full cursor-pointer object-cover"
+                    onClick={(e) => {
+                      const rect = (e.target as HTMLImageElement).getBoundingClientRect();
+                      const frac = clamp01((e.clientX - rect.left) / rect.width);
+                      void seekVideo(frac * vid.durationSecs);
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-y-0 bg-white/15"
+                    style={{
+                      left: `${(vid.trimStartSecs / Math.max(0.001, vid.durationSecs)) * 100}%`,
+                      width: `${((vid.trimEndSecs - vid.trimStartSecs) / Math.max(0.001, vid.durationSecs)) * 100}%`,
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-y-0 w-0.5 bg-white/80"
+                    style={{ left: `${(vid.trimStartSecs / Math.max(0.001, vid.durationSecs)) * 100}%` }}
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-y-0 w-0.5 bg-white/80"
+                    style={{ left: `${(vid.trimEndSecs / Math.max(0.001, vid.durationSecs)) * 100}%` }}
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-y-0 w-0.5 bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.9)]"
+                    style={{ left: `${(vid.currentSecs / Math.max(0.001, vid.durationSecs)) * 100}%` }}
+                  />
+                </div>
+              ) : (
+                <div className="text-[11px] text-[var(--text-faint)]">Filmstrip unavailable (ffmpeg needed).</div>
+              )}
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Playhead {vid.currentSecs.toFixed(2)}s of {vid.durationSecs.toFixed(2)}s
+                {vid.width && vid.height ? ` · ${vid.width}x${vid.height}` : ""}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Sidebar resize divider: drag to resize, double-click resets,
+            arrow keys when focused. Width persists across sessions. */}
+        {doc && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            tabIndex={0}
+            title="Drag to resize sidebar (double-click resets)"
+            className="group relative z-10 w-1.5 shrink-0 cursor-col-resize touch-none hover:bg-white/5 focus-visible:bg-white/10 focus-visible:outline-none"
+            onPointerDown={(e) => {
+              sidebarDragRef.current = { startX: e.clientX, startW: sidebarW };
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                /* synthetic pointer */
+              }
+            }}
+            onPointerMove={(e) => {
+              const d = sidebarDragRef.current;
+              if (!d) return;
+              setSidebarW(clamp(d.startW + (d.startX - e.clientX), 180, 420));
+            }}
+            onPointerUp={() => {
+              sidebarDragRef.current = null;
+            }}
+            onDoubleClick={() => setSidebarW(240)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") setSidebarW((w) => clamp(w + 16, 180, 420));
+              if (e.key === "ArrowRight") setSidebarW((w) => clamp(w - 16, 180, 420));
+            }}
+          >
+            <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/0 transition-colors group-hover:bg-white/25" />
+          </div>
+        )}
+
+        {/* Sidebar */}
+        {img && (
+          <div
+            style={{ width: sidebarW }}
+            className="flex min-h-0 shrink-0 flex-col gap-4 overflow-y-auto [overscroll-behavior:contain] border-l border-(--border) p-3"
+          >
+            <div id="ed-tool">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Tool</div>
+              <div className="flex gap-1">
+                {(
+                  [
+                    ["move", "Move text"],
+                    ["pan", "Pan"],
+                    ["crop", "Crop drag"],
+                    ["brush", "Brush"],
+                    ["pick", "Pick color"],
+                  ] as Array<[ToolMode, string]>
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={mode === m}
+                    onClick={() => setMode(m)}
+                    className={`rounded px-2 py-1 text-[11px] transition ${mode === m ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {img.crop && (
+                <button
+                  type="button"
+                  onClick={() => act((c) => ({ ...(c as MediaEditorImageState), crop: null }))}
+                  className="mt-1.5 rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1)"
+                >
+                  Clear crop ({Math.round(img.crop.width * 100)}% × {Math.round(img.crop.height * 100)}%)
+                </button>
+              )}
+              <div className="mt-2 flex items-center gap-1">
+                <span className="text-[10px] text-[var(--text-muted)]">Crop</span>
+                {(
+                  [
+                    ["Free", null],
+                    ["1:1", 1],
+                    ["16:9", 16 / 9],
+                    ["4:3", 4 / 3],
+                    ["3:2", 3 / 2],
+                  ] as Array<[string, number | null]>
+                ).map(([label, aspect]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-label={`Crop aspect ${label}`}
+                    onClick={() => {
+                      if (!aspect) {
+                        act((c) => ({ ...c, crop: null }));
+                        return;
+                      }
+                      act((c) => {
+                        const curA = c.width / Math.max(1, c.height);
+                        let w = 1;
+                        let h = 1;
+                        if (curA > aspect) w = clamp01((c.height * aspect) / c.width);
+                        else h = clamp01((c.width / aspect) / c.height);
+                        return { ...c, crop: { x: (1 - w) / 2, y: (1 - h) / 2, width: w, height: h } };
+                      });
+                    }}
+                    className="rounded px-2 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div id="ed-adjust" className="flex flex-col gap-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Adjust</div>
+              {(
+                [
+                  ["brightness", "Brightness", 0, 300, "%"],
+                  ["contrast", "Contrast", 0, 300, "%"],
+                  ["saturation", "Saturation", 0, 300, "%"],
+                  ["grayscale", "Grayscale", 0, 100, "%"],
+                  ["hue", "Hue", -180, 180, "°"],
+                  ["sepia", "Sepia", 0, 100, "%"],
+                  ["invert", "Invert", 0, 100, "%"],
+                  ["blur", "Blur", 0, 50, "px"],
+                ] as Array<[keyof ImageAdjustments, string, number, number, string]>
+              ).map(([key, label, min, max, unit]) => (
+                <label key={key} className="block">
+                  <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                    <span>{label}</span>
+                    <span className="tabular-nums">{img.adjustments[key]}{unit}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={key === "blur" ? 0.5 : 1}
+                    value={img.adjustments[key]}
+                    aria-label={label}
+                    className="w-full"
+                    onPointerDown={() => {
+                      sliderSnap.current = JSON.stringify(docRef.current);
+                    }}
+                    onPointerUp={() => {
+                      if (sliderSnap.current) {
+                        historyRef.current.push(sliderSnap.current);
+                        sliderSnap.current = null;
+                      }
+                    }}
+                    onChange={(e) => adjust({ [key]: Number(e.target.value) } as Partial<ImageAdjustments>, false)}
+                  />
+                </label>
+              ))}
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Vignette</div>
+              <label className="block">
+                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>Darken edges</span>
+                  <span className="tabular-nums">{img.vignette}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={img.vignette}
+                  aria-label="Vignette"
+                  className="w-full"
+                  onPointerDown={() => {
+                    sliderSnap.current = JSON.stringify(docRef.current);
+                  }}
+                  onPointerUp={() => {
+                    if (sliderSnap.current) {
+                      historyRef.current.push(sliderSnap.current);
+                      sliderSnap.current = null;
+                    }
+                  }}
+                  onChange={(e) => {
+                    const cur = docRef.current;
+                    if (cur?.kind === "image") setDoc({ ...cur, vignette: Number(e.target.value) });
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Presets</div>
+              <div className="flex flex-wrap gap-1">
+                {FILTER_PRESETS.map((p) => (
+                  <button
+                    key={p.name}
+                    type="button"
+                    onClick={() => {
+                      pushHistory();
+                      const cur = docRef.current;
+                      if (cur?.kind === "image") {
+                        setDoc({ ...cur, adjustments: { ...DEFAULT_ADJUSTMENTS, ...p.adj } });
+                      }
+                    }}
+                    className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                  >
+                    {p.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div id="ed-transform" className="flex flex-col gap-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Transform</div>
+              <div className="flex gap-1">
+                <button type="button" onClick={() => act((c) => ({ ...(c as MediaEditorImageState), rotation: (((c as MediaEditorImageState).rotation - 90) % 360 + 360) % 360 }))} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">⟲ 90°</button>
+                <button type="button" onClick={() => act((c) => ({ ...(c as MediaEditorImageState), rotation: ((c as MediaEditorImageState).rotation + 90) % 360 }))} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">⟳ 90°</button>
+                <button type="button" onClick={() => act((c) => ({ ...(c as MediaEditorImageState), flipH: !(c as MediaEditorImageState).flipH }))} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">Flip H</button>
+                <button type="button" onClick={() => act((c) => ({ ...(c as MediaEditorImageState), flipV: !(c as MediaEditorImageState).flipV }))} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">Flip V</button>
+              </div>
+              <label className="mt-1 block">
+                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Export width (px)</span><span className="tabular-nums">{img.resizeWidth ?? "source"}</span></span>
+                <input
+                  type="number"
+                  min={16}
+                  placeholder={String(img.width)}
+                  aria-label="Export width"
+                  className="w-full rounded border border-(--border) bg-(--fill-1) px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none"
+                  onChange={(e) => {
+                    const v = Math.round(Number(e.target.value) || 0);
+                    act((c) => ({ ...(c as MediaEditorImageState), resizeWidth: v >= 16 ? v : null }));
+                  }}
+                />
+              </label>
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] text-[var(--text-muted)]">Resize</span>
+                {(
+                  [
+                    ["Source", null],
+                    ["50%", 0.5],
+                    ["25%", 0.25],
+                  ] as Array<[string, number | null]>
+                ).map(([label, pct]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-label={`Resize to ${label}`}
+                    onClick={() =>
+                      act((c) => ({
+                        ...(c as MediaEditorImageState),
+                        resizeWidth: pct ? Math.max(16, Math.round((c as MediaEditorImageState).width * pct)) : null,
+                      }))
+                    }
+                    className="rounded px-2 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div id="ed-brush" className="flex flex-col gap-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Brush &amp; text</div>
+              <div className="flex items-center gap-2">
+                <input type="color" value={brushColor} onChange={(e) => setBrushColor(e.target.value)} aria-label="Brush color" className="h-7 w-10 cursor-pointer rounded border border-(--border) bg-transparent" />
+                <input type="range" min={0.002} max={0.08} step={0.002} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} aria-label="Brush size" className="flex-1" />
+                <button
+                  type="button"
+                  aria-pressed={eraseMode}
+                  aria-label="Eraser (removes brush paint only)"
+                  onClick={() => setEraseMode((v) => !v)}
+                  className={`rounded px-2 py-1 text-[11px] transition ${eraseMode ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
+                >
+                  Eraser
+                </button>
+              </div>
+              <label className="block">
+                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>Brush opacity</span>
+                  <span className="tabular-nums">{Math.round(brushOpacity * 100)}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={brushOpacity}
+                  onChange={(e) => setBrushOpacity(Number(e.target.value))}
+                  aria-label="Brush opacity"
+                  className="w-full"
+                />
+              </label>
+              <div className="flex gap-1">
+                <input
+                  value={textDraft}
+                  onChange={(e) => setTextDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") addTextManual(); }}
+                  placeholder="Text to add…"
+                  aria-label="Text to add"
+                  className="min-w-0 flex-1 rounded border border-(--border) bg-(--fill-1) px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-faint)]"
+                />
+                <button type="button" onClick={addTextManual} className="rounded bg-(--fill-2) px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-(--fill-3)">Add</button>
+              </div>
+              <button
+                type="button"
+                onClick={() => act((c) => ({ ...(c as MediaEditorImageState), strokes: [], texts: [] }))}
+                className="w-fit rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1)"
+              >
+                Clear brush &amp; text ({img.strokes.length + img.texts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => act((c) => ({ ...(c as MediaEditorImageState), adjustments: { ...DEFAULT_ADJUSTMENTS }, rotation: 0, flipH: false, flipV: false, crop: null, resizeWidth: null, strokes: [], texts: [] }))}
+                className="w-fit rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-red-500/10 hover:text-[var(--danger)]"
+              >
+                Reset all
+              </button>
+            </div>
+            <div className="text-[10px] leading-4 text-[var(--text-faint)]">
+              {img.path} · {img.width}×{img.height}
+            </div>
+          </div>
+        )}
+
+        {vid && (
+          <div
+            style={{ width: sidebarW }}
+            className="flex min-h-0 shrink-0 flex-col gap-3 overflow-y-auto [overscroll-behavior:contain] border-l border-(--border) p-3"
+          >
+            <div id="ed-vtrim" className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Trim</div>
+            <label className="block">
+              <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Start (s)</span><span className="tabular-nums">{vid.trimStartSecs.toFixed(2)}</span></span>
+              <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.trimStartSecs} aria-label="Trim start seconds" className="w-full"
+                onChange={(e) => setDoc({ ...vid, trimStartSecs: Math.min(Number(e.target.value), vid.trimEndSecs) })} />
+            </label>
+            <label className="block">
+              <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>End (s)</span><span className="tabular-nums">{vid.trimEndSecs.toFixed(2)}</span></span>
+              <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.trimEndSecs} aria-label="Trim end seconds" className="w-full"
+                onChange={(e) => setDoc({ ...vid, trimEndSecs: Math.max(Number(e.target.value), vid.trimStartSecs) })} />
+            </label>
+            <label className="block">
+              <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Scrub (s)</span><span className="tabular-nums">{vid.currentSecs.toFixed(2)}</span></span>
+              <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.currentSecs} aria-label="Scrub seconds" className="w-full"
+                onChange={(e) => void seekVideo(Number(e.target.value))} />
+            </label>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Clip: {vid.trimStartSecs.toFixed(2)}s → {vid.trimEndSecs.toFixed(2)}s ({(vid.trimEndSecs - vid.trimStartSecs).toFixed(2)}s)
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="flex-1">
+                <span className="text-[10px] text-[var(--text-muted)]">Start (s)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={vid.durationSecs}
+                  step={0.05}
+                  value={vid.trimStartSecs}
+                  aria-label="Trim start numeric"
+                  className="w-full rounded bg-(--fill-1) px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none"
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) setDoc({ ...vid, trimStartSecs: clamp(v, 0, vid.trimEndSecs) });
+                  }}
+                />
+              </label>
+              <label className="flex-1">
+                <span className="text-[10px] text-[var(--text-muted)]">End (s)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={vid.durationSecs}
+                  step={0.05}
+                  value={vid.trimEndSecs}
+                  aria-label="Trim end numeric"
+                  className="w-full rounded bg-(--fill-1) px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none"
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) setDoc({ ...vid, trimEndSecs: clamp(v, vid.trimStartSecs, vid.durationSecs) });
+                  }}
+                />
+              </label>
+            </div>
+            <div id="ed-vcolor" className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Export color</div>
+            <div className="text-[10px] leading-4 text-[var(--text-faint)]">Live preview, and baked into the exported trim.</div>
+            {(
+              [
+                ["brightness", "Brightness", 0, 300, "%"],
+                ["contrast", "Contrast", 0, 300, "%"],
+                ["saturation", "Saturation", 0, 300, "%"],
+                ["hue", "Hue", -180, 180, "°"],
+              ] as Array<[keyof ImageAdjustments, string, number, number, string]>
+            ).map(([key, label, min, max, unit]) => {
+              const adj = vid.adjustments ?? DEFAULT_ADJUSTMENTS;
+              return (
+                <label key={key} className="block">
+                  <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                    <span>{label}</span>
+                    <span className="tabular-nums">{adj[key]}{unit}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={1}
+                    value={adj[key]}
+                    aria-label={`Video ${label}`}
+                    className="w-full"
+                    onChange={(e) =>
+                      setDoc({ ...vid, adjustments: { ...adj, [key]: Number(e.target.value) } })
+                    }
+                  />
+                </label>
+              );
+            })}
+            <div id="ed-vexport" className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Export</div>
+            <div className="text-[10px] leading-4 text-[var(--text-faint)]">Speed, rotation, flips and caption bake into the exports below.</div>
+            <label className="block">
+              <span className="text-[11px] text-[var(--text-secondary)]">Speed</span>
+              <select
+                value={vid.exportSpeed}
+                aria-label="Export speed"
+                className="ui-select mt-1 w-full text-[11.5px]"
+                onChange={(e) => setDoc({ ...vid, exportSpeed: Number(e.target.value) })}
+              >
+                {[0.5, 1, 1.5, 2].map((s) => (
+                  <option key={s} value={s}>{s}×</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-1">
+              <button type="button" aria-label="Rotate video left" onClick={() => setDoc({ ...vid, rotation: (((vid.rotation - 90) % 360) + 360) % 360 })} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)">⟲ 90°</button>
+              <button type="button" aria-label="Rotate video right" onClick={() => setDoc({ ...vid, rotation: (vid.rotation + 90) % 360 })} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)">⟳ 90°</button>
+              <button type="button" aria-pressed={vid.flipH} aria-label="Flip video horizontally" onClick={() => setDoc({ ...vid, flipH: !vid.flipH })} className={`rounded px-2 py-1 text-[11px] transition ${vid.flipH ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}>Flip H</button>
+              <button type="button" aria-pressed={vid.flipV} aria-label="Flip video vertically" onClick={() => setDoc({ ...vid, flipV: !vid.flipV })} className={`rounded px-2 py-1 text-[11px] transition ${vid.flipV ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}>Flip V</button>
+              <button type="button" aria-pressed={vid.captionEnabled} aria-label="Toggle caption" onClick={() => setDoc({ ...vid, captionEnabled: !vid.captionEnabled })} className={`rounded px-2 py-1 text-[11px] transition ${vid.captionEnabled ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}>Caption</button>
+            </div>
+            {vid.captionEnabled && (
+              <input
+                value={vid.captionText}
+                onChange={(e) => setDoc({ ...vid, captionText: e.target.value })}
+                placeholder="Caption burned into the export…"
+                aria-label="Caption text"
+                className="w-full rounded bg-(--fill-1) px-2 py-1.5 text-[11.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-faint)]"
+              />
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void saveVideo()}
+              className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50"
+            >
+              Export trim (.trimmed.mp4)
+            </button>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Export GIF of trimmed range"
+                onClick={() =>
+                  void (async () => {
+                    setBusy(true);
+                    try {
+                      const out = await exportVideoGif();
+                      setMsg(`GIF saved to ${out}`);
+                    } catch (e) {
+                      setMsg(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })()
+                }
+                className="flex-1 rounded bg-(--fill-1) px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                Export GIF
+              </button>
+              <button
+                type="button"
+                disabled={busy || !vid.hasAudio}
+                aria-label="Extract audio MP3 of trimmed range"
+                title={vid.hasAudio ? undefined : "This video has no audio track"}
+                onClick={() =>
+                  void (async () => {
+                    setBusy(true);
+                    try {
+                      const out = await exportVideoAudio();
+                      setMsg(`Audio saved to ${out}`);
+                    } catch (e) {
+                      setMsg(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })()
+                }
+                className="flex-1 rounded bg-(--fill-1) px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                Extract MP3
+              </button>
+            </div>
+            <div className="text-[10px] leading-4 text-[var(--text-faint)] break-all">{vid.path}</div>
+          </div>
+        )}
+      </div>
+
+      {msg && (
+        <div className="shrink-0 border-t border-(--border) px-3 py-1.5 text-[11px] text-[var(--text-muted)]" role="status">
+          {msg}
+        </div>
+      )}
+    </div>
+  );
+}

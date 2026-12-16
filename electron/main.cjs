@@ -1570,6 +1570,20 @@ async function invoke(cmd, a) {
   if (cmd === 'load_state') return readState(a.key)
   if (cmd === 'save_state') { if (typeof a.value !== 'string') throw new Error('State value must be a string'); return writeState(a.key, a.value) }
   if (cmd === 'fs_read_file') return readFile(String(a.path), 'utf8').catch((e) => { throw new Error('Failed to read ' + a.path + ': ' + e.message) })
+  if (cmd === 'fs_read_file_base64') {
+    const p = String(a.path)
+    const buf = await readFile(p).catch((e) => { throw new Error('Failed to read ' + p + ': ' + e.message) })
+    const ext = (p.split('.').pop() || '').toLowerCase()
+    const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav' }[ext] || 'application/octet-stream'
+    return `data:${mime};base64,${buf.toString('base64')}`
+  }
+  if (cmd === 'fs_write_file_base64') {
+    const p = String(a.path)
+    await mkdir(dirname(p), { recursive: true })
+    const b64 = String(a.base64 !== undefined ? a.base64 : a.dataUrl !== undefined ? a.dataUrl : '').replace(/^data:[^,]*,/, '')
+    await writeFile(p, Buffer.from(b64, 'base64'))
+    return true
+  }
   if (cmd === 'fs_read_file_range') {
     const c = await readFile(String(a.path), 'utf8').catch((e) => { throw new Error('Failed to read: ' + e.message) })
     const lines = c.split('\n')
@@ -1725,6 +1739,7 @@ async function invokeB(cmd, a) {
     return llamacpp.cancelDownload(String(a.id ?? ''))
   }
   if (cmd === 'llamacpp_list_models') return llamacpp.listLocalModels()
+  if (cmd === 'llamacpp_scan_system_models') return llamacpp.scanSystemModels()
   if (cmd === 'llamacpp_delete_model') {
     return llamacpp.deleteLocalModel(String(a.id ?? a.modelId ?? ''))
   }
@@ -1770,12 +1785,11 @@ async function invokeB(cmd, a) {
   if (cmd === 'download_file') return dlFile(String(a.url || ''))
   if (cmd === 'launch_downloaded') return launchDl(a)
   if (cmd.startsWith('computer_') || cmd.startsWith('virtual_')) {
-    const result = await computerUse.invoke(cmd, a)
-    // Watch the desktop as soon as an agent brings one up.
-    if (cmd === 'virtual_start' && result && result.ok && result.id) {
-      openDesktopWindow(result.id).catch((e) => console.error('[electron] desktop window:', e))
-    }
-    return result
+    // Deliberately NO auto-open here: a background virtual desktop must not
+    // pop a window over the user. The viewer appears only when the user
+    // opens it (Desktop button / command palette) or an agent explicitly
+    // asks via the desktop_show_viewer tool (open_desktop_window below).
+    return computerUse.invoke(cmd, a)
   }
   if (cmd === 'open_desktop_window') return openDesktopWindow(a && a.id)
   if (cmd === 'vnc_start') return vnc.start(a)

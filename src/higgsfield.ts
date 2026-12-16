@@ -20,7 +20,7 @@ export interface HiggsfieldClientConfig {
   apiKey: string;
 }
 
-interface HiggsfieldStore extends HiggsfieldClientConfig {}
+type HiggsfieldStore = HiggsfieldClientConfig;
 
 const STORE_KEY = "neochat.higgsfield.v1";
 const API_BASE = "https://api.higgsfield.ai";
@@ -33,7 +33,13 @@ export function setHiggsfieldClientConfig(cfg: HiggsfieldClientConfig | null): v
 }
 
 export function hasHiggsfieldClientConfig(): boolean {
-  return memCreds !== null;
+  if (memCreds) return true;
+  const stored = loadStore();
+  if (stored) {
+    memCreds = stored;
+    return true;
+  }
+  return false;
 }
 
 export function higgsfieldAccountData(): HiggsfieldStore | null {
@@ -268,15 +274,17 @@ export function isTerminal(status: HiggsfieldJobStatus): boolean {
  */
 export async function waitForJob(
   requestId: string,
-  opts: { timeoutMs?: number; intervalMs?: number } = {},
+  opts: { timeoutMs?: number; intervalMs?: number; onPoll?: (job: HiggsfieldJob) => void } = {},
 ): Promise<HiggsfieldJob> {
   const timeoutMs = opts.timeoutMs ?? 240_000;
   const intervalMs = opts.intervalMs ?? 4_000;
   const deadline = Date.now() + timeoutMs;
   let job = await jobStatus(requestId);
+  opts.onPoll?.(job);
   while (!isTerminal(job.status) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, intervalMs));
     job = await jobStatus(requestId);
+    opts.onPoll?.(job);
   }
   return job;
 }

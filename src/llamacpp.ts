@@ -46,6 +46,9 @@ export interface LlamaCppFile {
   sha256: string | null;
   /** Quantization tag (e.g. `Q4_K_M`), when it could be derived. */
   quant: string | null;
+  /** Split-shard set members (first shard is `name`); download all of them. */
+  shards?: Array<{ name: string; size: number; sha256: string | null }>;
+  shardCount?: number;
 }
 
 /** The GGUF files of a repository. */
@@ -100,6 +103,22 @@ export interface LlamaCppLocalModel {
   quant: string | null;
   size: number;
   modifiedAt: number;
+  shardCount?: number;
+}
+
+/** A GGUF/Ollama model found by scanning the system (not just Struct's folder). */
+export interface ScannedLocalModel {
+  id: string;
+  path: string;
+  fileName: string;
+  displayName: string;
+  quant: string | null;
+  size: number;
+  modifiedAt: number;
+  source: "managed" | "ollama" | "lmstudio" | "huggingface" | "folder";
+  /** Ollama models only: the `name:tag` to select in Ollama. */
+  modelName?: string;
+  shardCount?: number;
 }
 
 /** State of the running `llama-server`. */
@@ -169,6 +188,7 @@ export function downloadModel(spec: {
   fileName: string;
   size: number;
   sha256?: string | null;
+  shards?: Array<{ name: string; size: number; sha256: string | null }>;
 }): Promise<{
   id: string;
   path: string;
@@ -185,6 +205,11 @@ export function cancelDownload(id: string): Promise<boolean> {
 
 export function listLocalModels(): Promise<LlamaCppLocalModel[]> {
   return invoke<LlamaCppLocalModel[]>("llamacpp_list_models");
+}
+
+/** Scan the system (managed dir, Ollama store, LM Studio, HF cache, user folders) for local models. */
+export function scanSystemModels(): Promise<ScannedLocalModel[]> {
+  return invoke<ScannedLocalModel[]>("llamacpp_scan_system_models");
 }
 
 export function deleteLocalModel(id: string): Promise<{ id: string }> {

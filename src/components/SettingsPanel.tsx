@@ -1179,7 +1179,7 @@ export default function SettingsPanel({
                         });
                       }
                     }}
-                    className="appearance-none rounded-md border border-(--border) bg-(--bg-elevated) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-(--border-strong)"
+                    className="ui-select"
                   >
                     <option value="auto">
                       {t("settings.seasonalAutomatic")}
@@ -1232,7 +1232,7 @@ export default function SettingsPanel({
                                 },
                               });
                             }}
-                            className="shrink-0 appearance-none rounded border border-(--border) bg-(--bg-elevated) px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-(--border-strong)"
+                            className="ui-select shrink-0 text-[11px]"
                           >
                             <option value="auto">{t("settings.seasonalAutomatic")}</option>
                             <option value="light">{t("settings.themeLight")}</option>
@@ -1273,7 +1273,7 @@ export default function SettingsPanel({
                   <select
                     value={selectedValue}
                     onChange={handleLanguageChange}
-                    className="w-48 appearance-none rounded-md border border-(--border) bg-black py-1.5 pl-2.5 pr-8 text-[12px] text-white outline-none transition focus:border-(--border-strong)"
+                    className="ui-select w-48"
                   >
                     <option value="" disabled>{t("settings.selectLanguage")}</option>
                     {LANGUAGE_OPTIONS.map((language) => (
@@ -1343,7 +1343,7 @@ export default function SettingsPanel({
                     <select
                       value={aiSettings.provider}
                       onChange={(e) => handleAiProviderChange(e.target.value as ProviderId)}
-                      className="w-48 appearance-none rounded-md  bg-(--fill-1) py-1.5 pl-2.5 pr-8 text-[12px] text-[var(--text-primary)] outline-none transition focus:border-(--border-strong)"
+                      className="ui-select w-48"
                     >
                       {PROVIDER_OPTIONS.map((p) => (
                         <option key={p.id} value={p.id} className="bg-[var(--bg-elevated)]">
@@ -1573,7 +1573,7 @@ export default function SettingsPanel({
                     aria-label={t("settings.localContext")}
                     value={aiSettings.localContextTokens ?? 32768}
                     onChange={(e) => updateAi("localContextTokens", Number(e.target.value))}
-                    className="cursor-pointer rounded-md bg-(--fill-1) px-2 py-1.5 text-[12px] text-[var(--text-primary)] outline-none"
+                    className="ui-select"
                   >
                     <option value={0}>{t("settings.localContextAuto")}</option>
                     <option value={4096}>4k</option>

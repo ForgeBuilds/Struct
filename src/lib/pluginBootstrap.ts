@@ -1,4 +1,5 @@
 import { calendarAccountData, restoreCalendar } from "../googleCalendar";
+import { higgsfieldAccountData, restoreHiggsfield } from "../higgsfield";
 import { gmailAccountData, restoreGmail } from "../gmail";
 import { githubAccountData, restoreGitHub } from "../github";
 import { loadMcpServers, restoreMcpServers, type McpServerConfig } from "../mcp";
@@ -20,9 +21,10 @@ export async function bootstrapAccountPlugins(userId: string): Promise<void> {
     spotify: spotifyAccountData(),
     calendar: calendarAccountData(),
     github: githubAccountData(),
+    higgsfield: higgsfieldAccountData(),
     mcp: loadMcpServers(),
   };
-  for (const plugin of ["gmail", "spotify", "calendar", "github", "mcp"] as const) {
+  for (const plugin of ["gmail", "spotify", "calendar", "github", "higgsfield", "mcp"] as const) {
     if (Object.prototype.hasOwnProperty.call(cloud, plugin)) continue;
     // A previously linked account with no row means the user deleted that
     // cloud connection. Keep this device's local copy, but do not resurrect it.
@@ -43,6 +45,7 @@ export async function bootstrapAccountPlugins(userId: string): Promise<void> {
   restoreSpotify(cloud.spotify);
   restoreCalendar(cloud.calendar);
   restoreGitHub(cloud.github);
+  restoreHiggsfield(cloud.higgsfield);
   restoreMcpServers(Array.isArray(cloud.mcp) ? cloud.mcp as McpServerConfig[] : []);
   try { localStorage.setItem(OWNER_KEY, userId); } catch { /* in-memory app remains usable */ }
 }

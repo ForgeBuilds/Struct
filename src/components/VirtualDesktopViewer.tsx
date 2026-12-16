@@ -10,7 +10,6 @@ import { useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   IoClose,
-  IoDesktopOutline,
   IoPause,
   IoPlay,
   IoPlayOutline,
