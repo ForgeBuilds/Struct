@@ -283,7 +283,7 @@ const CONTEXT_LIMITS: Array<[string, number]> = [
   ["gemini-2.5-flash", 1048576],
   ["gemini-2.0", 1048576],
   ["gemini-1.5", 1048576],
-  ["gemini", 32768],
+  ["gemini", 1048576], // all current Gemini models are 1M+; only gemini-1.0 was 32k
   ["deepseek", 65536],
   ["qwen3", 131072],
   ["qwen", 32768],
@@ -330,6 +330,7 @@ function contextLimitFor(
 }
 
 function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 }
 

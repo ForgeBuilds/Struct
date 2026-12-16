@@ -558,21 +558,59 @@ export function nativeToolsUnsupported(s: AISettings): boolean {
 // 400/415/422, which would otherwise kill the whole turn (or a whole swarm
 // child). Once a model rejects an image we remember it for the session and
 // stop attaching screenshots; the tool output still names the saved file.
-const noVision = new Set<string>();
+const NO_VISION_STORAGE_KEY = "neo.no-vision.v1";
 
-/** Remember that this model rejected image input. */
-export function markNoVision(s: AISettings): void {
-  noVision.add(modelKey(s));
+function loadNoVisionKeys(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NO_VISION_STORAGE_KEY) ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
-/** True once this model has rejected an image attachment. */
+const noVision = new Set<string>(loadNoVisionKeys());
+
+/** Remember that this model rejected image input (persisted across restarts). */
+export function markNoVision(s: AISettings): void {
+  const key = modelKey(s);
+  if (noVision.has(key)) return;
+  noVision.add(key);
+  try {
+    localStorage.setItem(NO_VISION_STORAGE_KEY, JSON.stringify([...noVision]));
+  } catch {
+    /* private mode / quota: the in-memory set still applies this session */
+  }
+}
+
+/**
+ * Local models whose family is known to be text-only (no vision encoder):
+ * llama 3.x text, Qwen3 text, DeepSeek, Mistral, Gemma 2, Phi-3/4, …
+ * Vision-capable names (llama3.2-vision, qwen*-vl, qwen3.5, llava, pixtral,
+ * gemma3, multimodal builds, …) always win. Cloud providers are excluded —
+ * they get the heal-on-error path instead of a name guess.
+ */
+const VISION_MODEL_HINT =
+  /vision|llava|bakllm|moondream|pixtral|minicpm-?v|internvl|cogvlm|multimodal|-vl|qwen3\.5|gemma3|llama-?4|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|o4-/i;
+const TEXT_ONLY_LOCAL_HINT =
+  /llama-?3|qwen3(?!-vl|\.5)|qwen2|deepseek|mistral|mixtral|codestral|gemma2|phi-?3|phi-?4|dolphin|hermes|vicuna|wizardlm|orca|openchat/i;
+
+export function looksLikeTextOnlyLocalModel(s: AISettings): boolean {
+  if (s.provider !== "ollama" && s.provider !== "llamacpp") return false;
+  const m = s.model || "";
+  return TEXT_ONLY_LOCAL_HINT.test(m) && !VISION_MODEL_HINT.test(m);
+}
+
+/** True once this model has rejected an image attachment (or is a known
+ *  text-only local model, so we never send it a screenshot in the first
+ *  place — a blind model guessing click coordinates is worse than none). */
 export function visionUnsupported(s: AISettings): boolean {
-  return noVision.has(modelKey(s));
+  return noVision.has(modelKey(s)) || looksLikeTextOnlyLocalModel(s);
 }
 
 /** Note added in place of an image so the model knows it went blind. */
 export const IMAGE_OMITTED_NOTE =
-  "(Screenshot image omitted: this model cannot process images. The file path in the text above still points to the saved screenshot.)";
+  "(Screenshot image omitted: this model cannot process images — you CANNOT see the screen, so do not guess mouse coordinates. The file path in the text above still points to the saved screenshot for the user/other tools. Use keyboard shortcuts (computer_key), computer_open_app, or run_command (xdotool/wmctrl) instead.)";
 
 /**
  * Copy the history with image attachments removed. The transcript passed to

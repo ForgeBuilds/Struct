@@ -32,6 +32,7 @@ import {
 import { providerFetch } from "./providerConnection";
 import {
   AGENTIC_PROMPT,
+  annotateScreenshot,
   executeTool,
   ingestNativeChunk,
   isDestructive,
@@ -208,8 +209,8 @@ function childSystemPrompt(
     desktop === "none"
       ? "\n\nDesktop access: none. Do not try to use computer_* tools; solve the task with files, commands and web tools."
       : desktop === "virtual"
-        ? "\n\nYou have your own isolated virtual desktop with its own pointer and screen. computer_* tools act only there, never on the user's real screen. A window manager is started when one is installed. Prefer computer_* tools (computer_open_app, computer_screenshot, computer_move, computer_click, computer_type, computer_key) over shell commands for GUI work; if an app fails to launch, the error lists installed GUI apps you can try."
-        : "\n\nYou share the user's real desktop with the other agents. Rounds that touch the desktop are serialized automatically; screenshot, act, then screenshot again to verify.";
+        ? "\n\nYou have your own isolated virtual desktop with its own pointer and screen. computer_* tools act only there, never on the user's real screen. A window manager is started when one is installed. Prefer computer_* tools (computer_open_app, computer_screenshot, computer_move, computer_click, computer_type, computer_key) over shell commands for GUI work; if an app fails to launch, the error lists installed GUI apps you can try. A fresh screenshot of your desktop is attached automatically at the start of every round — use it to see the result of your last actions before deciding the next step. Screenshots carry a red grid labelled in REAL desktop coordinates plus a cyan pointer marker: move first (computer_move), check the marker is on target in the next frame, then click with no x/y, then verify the effect in the following frame. Never click raw image pixel numbers — they are downscaled and will miss."
+        : "\n\nYou share the user's real desktop with the other agents. Rounds that touch the desktop are serialized automatically. Screenshots carry a red grid labelled in REAL screen coordinates plus a cyan pointer marker and an explicit image→screen mapping: move first, screenshot to verify the marker is on target, then click with no x/y, then screenshot to verify the effect. Never click raw image pixel numbers.";
   return `${options.settings.systemPrompt}
 
 ${AGENTIC_PROMPT}
@@ -294,10 +295,60 @@ async function runChildAgent(
   // Both are remembered per model so later children skip the failing shape.
   let noVision = visionUnsupported(settings);
   let enableTools = !nativeToolsUnsupported(settings);
+  // Latest auto-captured screen, refreshed before every round so a desktop
+  // agent always sees the current state instead of acting on a stale shot.
+  let screenMessage: Message | null = null;
+  const captureScreen = async () => {
+    if (noVision) return;
+    try {
+      // In virtual mode the desktop is this agent's eyes: create it eagerly
+      // so even the FIRST round already sees the (blank) screen instead of
+      // acting blind until some tool happens to create it.
+      const session =
+        desktop === "virtual" ? await getDesktop() : desktopHolder.session;
+      if (!session) return;
+      const shot = await session.invoke<{
+        dataUrl?: string;
+        width?: number;
+        height?: number;
+        desktop?: { width: number; height: number };
+        pointer?: { x: number; y: number };
+      }>("virtual_frame", { maxWidth: 1024 });
+      if (!shot?.dataUrl) return;
+      const deskW = shot.desktop?.width ?? 1280;
+      const deskH = shot.desktop?.height ?? 800;
+      const imgW = shot.width ?? deskW;
+      const imgH = shot.height ?? deskH;
+      const scaleX = deskW / Math.max(1, imgW);
+      const scaleY = deskH / Math.max(1, imgH);
+      const annotated = await annotateScreenshot(shot.dataUrl, {
+        screenWidth: deskW,
+        screenHeight: deskH,
+        pointer: shot.pointer ?? null,
+      });
+      const pointerText = shot.pointer
+        ? ` The pointer is at desktop (${Math.round(shot.pointer.x)},${Math.round(shot.pointer.y)}) — the cyan marker in the image.`
+        : "";
+      screenMessage = {
+        role: "user",
+        content:
+          `Current screen of your virtual desktop (captured automatically just now). ` +
+          `The image is ${imgW}x${imgH} but the real desktop is ${deskW}x${deskH}: ` +
+          `desktop x = imageX * ${scaleX.toFixed(3)}, desktop y = imageY * ${scaleY.toFixed(3)}. ` +
+          `The red grid labels are already REAL desktop coordinates${pointerText} ` +
+          `Use this frame to see the result of your last actions before deciding the next step. ` +
+          `If your previous click missed, correct by the offset between the cyan pointer marker and the target — do not repeat the same coordinates.`,
+        images: [annotated],
+      };
+    } catch {
+      /* desktop gone or capture failed: keep the last screen */
+    }
+  };
   const buildBody = () => {
     const messages = noVision ? historyWithoutImages(history) : history;
+    const withScreen = screenMessage && !noVision ? [...messages, screenMessage] : messages;
     const body: Record<string, unknown> = {
-      ...(spec$.buildBody(settings, messages, {
+      ...(spec$.buildBody(settings, withScreen, {
         enableTools,
         maxOutputTokens: options.maxOutputTokens ?? 4096,
       }) as Record<string, unknown>),
@@ -330,12 +381,20 @@ async function runChildAgent(
     for (; rounds < roundLimit; rounds++) {
       if (options.signal.aborted) throw new Error("aborted");
 
+      // Refresh the desktop frame so the model sees the screen after the
+      // previous round's actions (only once a virtual desktop exists).
+      await captureScreen();
+
       let response = await send();
 
       // Retry at most twice: once without images, once without native tools.
       for (let heal = 0; heal < 2 && !response.ok; heal++) {
         const detail = await response.clone().text().catch(() => "");
-        if (!noVision && history.some((m) => m.images?.length) && looksLikeImageError(response.status, detail)) {
+        if (
+          !noVision &&
+          (screenMessage || history.some((m) => m.images?.length)) &&
+          looksLikeImageError(response.status, detail)
+        ) {
           noVision = true;
           markNoVision(settings);
         } else if (enableTools && response.status === 400 && /does not support tools/i.test(detail)) {

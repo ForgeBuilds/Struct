@@ -224,10 +224,10 @@ export function VirtualDesktopViewer({
           : "fixed bottom-4 right-4 z-[90] flex w-[min(560px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-(--border-strong) bg-[var(--bg-elevated)] shadow-[0_24px_70px_rgba(0,0,0,0.6)]"
       }
     >
-      <header className="flex h-8 shrink-0 items-center gap-2 border-b border-(--border) bg-[var(--bg-panel)] px-2.5">
-        <IoDesktopOutline size={13} className="text-[var(--text-muted)]" />
+      <header className="flex h-8 shrink-0 items-center gap-2 bg-transparent px-2.5">
+        {/* <IoDesktopOutline size={13} className="text-[var(--text-muted)]" /> */}
         <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
-          Live desktop
+        
         </span>
         {selected && (
           <span className="rounded bg-(--fill-1) px-1 text-[9.5px] tabular-nums text-[var(--text-faint)]">
@@ -245,13 +245,13 @@ export function VirtualDesktopViewer({
             title="Launch an app on this desktop"
             aria-label="Launch app"
             onClick={() => setLauncherOpen((value) => !value)}
-            className={`rounded px-1.5 py-1 text-[9.5px] font-semibold uppercase tracking-wide transition-colors ${
+            className={`rounded px-3 text-[13.5px] font-semibold uppercase tracking-wide transition-colors ${
               launcherOpen
                 ? "bg-(--fill-2) text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
             }`}
           >
-            + App
+            + 
           </button>
           {vnc && (
             <button

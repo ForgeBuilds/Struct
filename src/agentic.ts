@@ -5,6 +5,17 @@
 
 import { invoke } from "./native";
 import { gmailRead, gmailSearch, gmailSend } from "./gmail";
+import {
+  downloadToWorkspace,
+  fetchAsDataUrl,
+  hasHiggsfieldClientConfig,
+  HIGGSFIELD_MODELS,
+  jobStatus,
+  submitGeneration,
+  waitForJob,
+  type HiggsfieldJob,
+  type HiggsfieldModelId,
+} from "./higgsfield";
 import { githubCreateIssue, githubIssues, githubRepos } from "./github";
 import type { QnaAnswer, QnaOption, QnaQuestion } from "./utils/QNA";
 import {
@@ -61,6 +72,13 @@ export type ToolName =
   | "github_repos"
   | "github_issues"
   | "github_create_issue"
+  | "higgsfield_generate_image"
+  | "higgsfield_generate_video"
+  | "higgsfield_job_status"
+  | "media_probe"
+  | "media_frame"
+  | "media_trim"
+  | "media_convert"
   | "ask_user";
 
 export interface ToolCall {
@@ -147,6 +165,10 @@ const DESTRUCTIVE: ToolName[] = [
   "spotify_playback",
   "spotify_queue",
   "github_create_issue",
+  "higgsfield_generate_image",
+  "higgsfield_generate_video",
+  "media_trim",
+  "media_convert",
 ];
 
 export function isDestructive(name: string): boolean {
@@ -200,6 +222,13 @@ const TOOL_NAME_SET = new Set<string>([
   "github_repos",
   "github_issues",
   "github_create_issue",
+  "higgsfield_generate_image",
+  "higgsfield_generate_video",
+  "higgsfield_job_status",
+  "media_probe",
+  "media_frame",
+  "media_trim",
+  "media_convert",
 ]);
 
 export function isToolName(name: string): name is ToolName {
@@ -449,7 +478,7 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
   },
   computer_screenshot: {
     description:
-      "Capture the screen (or one display) and return the image plus a saved file path. Use it to see what is on screen before deciding where to click. Screenshots include the Struct window, so minimize/switch away first when working in another app.",
+      "Capture the screen (or one display) and return the image plus a saved file path. The image may be downscaled and comes with a red grid labelled in REAL screen coordinates, a cyan marker at the current pointer, and an explicit image→screen coordinate mapping in the result text. Use it to see what is on screen before deciding where to click. Screenshots include the Struct window, so minimize/switch away first when working in another app.",
     parameters: {
       type: "object",
       properties: {
@@ -463,7 +492,7 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
   },
   computer_move: {
     description:
-      "Move the real mouse pointer to absolute screen coordinates. This only moves the pointer; it does not click.",
+      "Move the real mouse pointer to absolute screen coordinates (real screen pixels — read them off the screenshot's grid labels or apply its mapping; never use raw image pixels). This only moves the pointer; it does not click. Move first, screenshot to verify the pointer marker is on target, then click.",
     parameters: {
       type: "object",
       properties: {
@@ -475,7 +504,7 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
   },
   computer_click: {
     description:
-      "Click the real mouse at absolute screen coordinates (or at the current pointer when x/y are omitted). Clicking can change or delete things in other apps, so it asks for approval.",
+      "Click the real mouse at absolute screen coordinates, or — preferred after a verified computer_move — with x/y omitted to click exactly where the pointer already is. Clicking can change or delete things in other apps, so it asks for approval. Always screenshot afterwards to verify the effect.",
     parameters: {
       type: "object",
       properties: {
@@ -699,6 +728,99 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
   github_create_issue: {
     description: "Create a GitHub issue in a repository. Requires GitHub connected with issues write permission. Asks for approval.",
     parameters: { type: "object", properties: { owner: { type: "string", description: "Repository owner." }, repo: { type: "string", description: "Repository name." }, title: { type: "string", description: "Issue title." }, body: { type: "string", description: "Issue description." } }, required: ["owner", "repo", "title"] },
+  },
+  higgsfield_generate_image: {
+    description:
+      "Generate an image with Higgsfield (Soul model) and save it into the workspace. Requires Higgsfield connected in the PlugIns panel with a funded API balance. Each generation costs money (per-image billing) and asks for approval. Returns the saved file path and shows you the image.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "What the image should show." },
+        aspect_ratio: { type: "string", enum: ["1:1", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "16:9", "9:16", "21:9"], description: "Image aspect ratio (default 4:3)." },
+        resolution: { type: "string", enum: ["2K", "4K"], description: "Output resolution (default 2K)." },
+        num_images: { type: "integer", description: "How many images (1-4, default 1)." },
+        wait_secs: { type: "integer", description: "Seconds to wait for completion before returning a still-running request_id (default 180)." },
+      },
+      required: ["prompt"],
+    },
+  },
+  higgsfield_generate_video: {
+    description:
+      "Generate a video with Higgsfield (Kling 2.5 Turbo) and save it into the workspace. Requires Higgsfield connected in the PlugIns panel with a funded API balance. Billed per second of video and asks for approval. Default text-to-video; pass image_url for image-to-video (animate a still image). Returns the saved .mp4 path when done, or a request_id you can poll with higgsfield_job_status.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Motion/scene description for the video." },
+        image_url: { type: "string", description: "Public http(s) URL of a still image to animate (image-to-video). Omit for text-to-video." },
+        model: { type: "string", enum: ["kling-pro-t2v", "kling-pro-i2v", "kling-std-i2v"], description: "Kling variant (default kling-pro-t2v, or kling-pro-i2v when image_url is given)." },
+        duration: { type: "integer", enum: [5, 10], description: "Clip length in seconds (default 5)." },
+        negative_prompt: { type: "string", description: "What to avoid in the video." },
+        wait_secs: { type: "integer", description: "Seconds to wait for completion before returning a still-running request_id (default 300)." },
+      },
+      required: ["prompt"],
+    },
+  },
+  higgsfield_job_status: {
+    description:
+      "Check a Higgsfield generation request_id: poll once, and if it has completed, download the result into the workspace and return the saved path. Use after higgsfield_generate_* returns a still-running request_id.",
+    parameters: {
+      type: "object",
+      properties: {
+        request_id: { type: "string", description: "The request_id returned by a generate tool." },
+        wait_secs: { type: "integer", description: "Optionally wait/poll this many seconds for completion before returning (default 0 = single check)." },
+      },
+      required: ["request_id"],
+    },
+  },
+  media_probe: {
+    description:
+      "Inspect a local media file with ffprobe: duration, resolution, fps, codecs, size. Use before trimming/converting so you know the timeline. Read-only.",
+    parameters: {
+      type: "object",
+      properties: { path: { type: "string", description: "Path to the audio/video/image file." } },
+      required: ["path"],
+    },
+  },
+  media_frame: {
+    description:
+      "Extract a single still frame (JPEG) from a video at a timestamp and return it as an image you can see. Use to inspect video content without playing it. Saves the frame next to the video unless out is given.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the video file." },
+        at_secs: { type: "number", description: "Timestamp in seconds to grab the frame at (default 1)." },
+        out: { type: "string", description: "Optional output JPEG path." },
+      },
+      required: ["path"],
+    },
+  },
+  media_trim: {
+    description:
+      "Trim/cut a section of a local video (or audio) file with ffmpeg and save it as a new file. Asks for approval. Default output is <name>.trimmed.mp4 next to the input.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the input media file." },
+        start_secs: { type: "number", description: "Start timestamp in seconds (default 0)." },
+        duration_secs: { type: "number", description: "Length of the clip in seconds. Omit to go to the end." },
+        out: { type: "string", description: "Optional output path." },
+      },
+      required: ["path"],
+    },
+  },
+  media_convert: {
+    description:
+      "Convert/resize a local media file with ffmpeg: to GIF, WebM, MP4, or extract audio as MP3; optionally scale width. Asks for approval.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the input media file." },
+        format: { type: "string", enum: ["gif", "mp4", "webm", "mp3"], description: "Target format." },
+        width: { type: "integer", description: "Optional output width in pixels (height auto, aspect preserved)." },
+        out: { type: "string", description: "Optional output path." },
+      },
+      required: ["path", "format"],
+    },
   },
   ask_user: {
     description:
@@ -1170,6 +1292,166 @@ export interface EditorContext {
 }
 
 /**
+ * Burn a real-coordinate grid (and, when known, a pointer marker) into a
+ * screenshot before the model sees it.
+ *
+ * Models are bad at converting "the button is at about 40% across this
+ * 1400px-wide image of a 1920px screen" into screen pixels — that mental
+ * multiplication is exactly where hallucinated clicks come from. Labelling
+ * gridlines with the REAL screen coordinates lets the model read the answer
+ * off the image instead of computing it, and the pointer marker lets it
+ * verify where the cursor actually is relative to the target *before*
+ * clicking. Any failure (decode error, no canvas) returns the original
+ * image untouched.
+ */
+export async function annotateScreenshot(
+  dataUrl: string,
+  opts: {
+    /** Real screen/desktop width the pointer tools use. */
+    screenWidth: number;
+    screenHeight: number;
+    originX?: number;
+    originY?: number;
+    pointer?: { x: number; y: number } | null;
+  },
+): Promise<string> {
+  const { screenWidth, screenHeight } = opts;
+  const originX = opts.originX ?? 0;
+  const originY = opts.originY ?? 0;
+  if (!dataUrl.startsWith("data:") || !(screenWidth > 0) || !(screenHeight > 0)) return dataUrl;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const timer = setTimeout(() => reject(new Error("screenshot decode timed out")), 3000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("screenshot decode failed"));
+      };
+      el.src = dataUrl;
+    });
+    const imgW = img.naturalWidth || img.width;
+    const imgH = img.naturalHeight || img.height;
+    if (!(imgW > 0) || !(imgH > 0)) return dataUrl;
+    const canvas = document.createElement("canvas");
+    canvas.width = imgW;
+    canvas.height = imgH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, imgW, imgH);
+
+    const toImageX = (sx: number) => ((sx - originX) / screenWidth) * imgW;
+    const toImageY = (sy: number) => ((sy - originY) / screenHeight) * imgH;
+
+    // Grid step in real screen pixels: roughly ten divisions across.
+    const rawStep = Math.max(screenWidth / 10, screenHeight / 8);
+    const steps = [25, 50, 100, 200, 250, 500, 1000];
+    const step = steps.find((s) => s >= rawStep) ?? 1000;
+    const fontPx = Math.max(10, Math.round(imgW * 0.014));
+    ctx.font = `600 ${fontPx}px sans-serif`;
+    ctx.lineWidth = Math.max(1, Math.round(imgW / 1200));
+
+    const label = (text: string, x: number, y: number, alignRight = false) => {
+      const w = ctx.measureText(text).width;
+      const lx = alignRight ? x - w - 4 : x + 4;
+      ctx.fillStyle = "rgba(0,0,0,0.65)";
+      ctx.fillRect(lx - 2, y - fontPx - 2, w + 4, fontPx + 5);
+      ctx.fillStyle = "#ff5a5a";
+      ctx.fillText(text, lx, y + 1);
+    };
+
+    ctx.strokeStyle = "rgba(255,60,60,0.55)";
+    ctx.beginPath();
+    for (let sx = originX; sx <= originX + screenWidth; sx += step) {
+      const ix = Math.round(toImageX(sx)) + 0.5;
+      ctx.moveTo(ix, 0);
+      ctx.lineTo(ix, imgH);
+    }
+    for (let sy = originY; sy <= originY + screenHeight; sy += step) {
+      const iy = Math.round(toImageY(sy)) + 0.5;
+      ctx.moveTo(0, iy);
+      ctx.lineTo(imgW, iy);
+    }
+    ctx.stroke();
+
+    // Coordinate labels: X along the top edge, Y along the left edge.
+    for (let sx = originX; sx <= originX + screenWidth; sx += step) {
+      label(String(sx), Math.round(toImageX(sx)), fontPx + 4);
+    }
+    let firstY = true;
+    for (let sy = originY; sy <= originY + screenHeight; sy += step) {
+      // Skip the corner label: it duplicates the X=origin label.
+      if (firstY) {
+        firstY = false;
+        continue;
+      }
+      label(String(sy), 2, Math.round(toImageY(sy)) + fontPx + 4);
+    }
+
+    // Pointer marker: where the cursor actually is, in image space.
+    const p = opts.pointer;
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      const ix = toImageX(p.x);
+      const iy = toImageY(p.y);
+      if (ix >= 0 && ix <= imgW && iy >= 0 && iy <= imgH) {
+        const r = Math.max(7, Math.round(imgW * 0.011));
+        ctx.strokeStyle = "#22d3ee";
+        ctx.lineWidth = Math.max(2, Math.round(imgW / 600));
+        ctx.beginPath();
+        ctx.arc(ix, iy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ix - r * 1.8, iy);
+        ctx.lineTo(ix + r * 1.8, iy);
+        ctx.moveTo(ix, iy - r * 1.8);
+        ctx.lineTo(ix, iy + r * 1.8);
+        ctx.stroke();
+        label(`pointer ${Math.round(p.x)},${Math.round(p.y)}`, Math.round(ix) + r + 4, Math.round(iy) + r);
+      }
+    }
+
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } catch {
+    return dataUrl;
+  }
+}
+
+/** Small JPEG thumbnail of an image data URL (activity-feed display). */
+async function thumbnailOf(dataUrl: string, maxWidth = 480): Promise<string | null> {
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const timer = setTimeout(() => reject(new Error("decode timed out")), 3000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("decode failed"));
+      };
+      el.src = dataUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!(w > 0) || !(h > 0)) return null;
+    const scale = Math.min(1, maxWidth / w);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.72);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Execute a single tool call. Returns a ToolResult that is fed back to the
  * model as a `<tool_result>` block.
  */
@@ -1186,6 +1468,22 @@ async function executeToolUncached(
     command: string,
     payload?: Record<string, unknown>
   ) => (desktop ? desktop.invoke<T>(command, payload) : invoke<T>(command, payload));
+
+  // A text-only model cannot see screenshots, so coordinate-based pointer
+  // actions from it are pure guesses (observed in practice: endless clicks
+  // at (0,0)/(1,1)). Refuse them and redirect to keyboard/command paths
+  // that genuinely work blind (close focused window, list/close windows by
+  // title, launch apps) instead of letting it click at random places.
+  const blindClickRefusal: ToolResult = {
+    ok: false,
+    output:
+      "Refused: you cannot see the screen (this model does not accept images — screenshot results omit the image), " +
+      "so any mouse coordinates would be pure guesses. Do NOT guess coordinates. Use paths that work without vision: " +
+      'computer_key with shortcuts (e.g. "alt+F4" closes the focused window, "super" opens the launcher, "alt+Tab" switches windows), ' +
+      "computer_open_app to launch programs, computer_type into the focused window, or run_command with window tools " +
+      '(e.g. `wmctrl -l` lists windows, `xdotool search --name "<title>" windowclose` closes a window by title). ' +
+      "If the task truly requires pointing at something visual, tell the user this model is text-only and a vision model is needed.",
+  };
 
   if (name === "open_browser_preview") {
     const url = typeof args.url === "string" ? args.url.trim() : "";
@@ -1977,20 +2275,64 @@ async function executeToolUncached(
             maxWidth: typeof args.max_width === "number" ? args.max_width : undefined,
             format: args.format === "png" ? "png" : "jpeg",
           });
+          const bounds = shot.display?.bounds;
+          // Burn the real-coordinate grid + pointer marker into the image the
+          // model receives (the saved file stays clean). This is the main
+          // defence against clicking image pixels as if they were screen
+          // pixels on a downscaled screenshot.
+          const modelImage =
+            shot.dataUrl && !noVision && bounds
+              ? await annotateScreenshot(shot.dataUrl, {
+                  screenWidth: bounds.width,
+                  screenHeight: bounds.height,
+                  originX: bounds.x,
+                  originY: bounds.y,
+                  pointer: shot.pointer ?? null,
+                })
+              : shot.dataUrl;
           const lines = [
             shot.note ?? `Screenshot saved to ${shot.path}.`,
             `Image: ${shot.width}x${shot.height} ${shot.mime}.`,
           ];
-          if (shot.display) {
+          if (shot.display && bounds) {
+            const scaleX = bounds.width / Math.max(1, shot.width);
+            const scaleY = bounds.height / Math.max(1, shot.height);
             lines.push(
-              `Display #${shot.display.index} "${shot.display.label}" origin (${shot.display.bounds.x},${shot.display.bounds.y}).`
+              `Display #${shot.display.index} "${shot.display.label}": real screen area is ${bounds.width}x${bounds.height} at origin (${bounds.x},${bounds.y}).`,
+              `Coordinate mapping: screen x = ${bounds.x} + imageX * ${scaleX.toFixed(3)}, ` +
+                `screen y = ${bounds.y} + imageY * ${scaleY.toFixed(3)}.`,
+            );
+            if (Math.abs(scaleX - 1) > 0.01 || Math.abs(scaleY - 1) > 0.01) {
+              lines.push(
+                "WARNING: this image is downscaled. Clicking the image pixel numbers directly will land in the wrong place — always apply the mapping above (or read the red grid labels, which are already in real screen coordinates).",
+              );
+            }
+            if (shot.pointer) {
+              lines.push(
+                `Pointer is at screen (${shot.pointer.x},${shot.pointer.y}) — the cyan marker in the image.`,
+              );
+            }
+          }
+          if (!noVision && modelImage && modelImage !== shot.dataUrl) {
+            lines.push(
+              "The image has a red grid overlaid whose labels are REAL screen coordinates (gridlines every "
+                + "step shown), plus a cyan marker at the current pointer. Read your target's coordinates off the grid; " +
+                "between gridlines, interpolate. Move first (computer_move), take another screenshot to check the cyan " +
+                "marker sits on the target, then click with computer_click and NO x/y.",
             );
           }
           if (noVision && shot.dataUrl) {
             lines.push(
-              "(Image omitted: this model cannot process images. The saved screenshot path above can still be opened by other tools or by the user.)"
+              "(Image omitted: this model cannot process images — you CANNOT see this screenshot, and the coordinate mapping above is useless to you without vision. Do NOT move/click by guessed coordinates (those tools will refuse). " +
+                "Use computer_key shortcuts (e.g. alt+F4 closes the focused window), computer_open_app, or run_command with xdotool/wmctrl instead. The saved path above is for the user/other tools.)"
             );
           }
+          // Show the user the same annotated image the model received: the
+          // activity thumbnail carries the grid + pointer marker.
+          const displayThumb =
+            !noVision && modelImage && modelImage !== shot.dataUrl
+              ? ((await thumbnailOf(modelImage)) ?? shot.thumbUrl)
+              : shot.thumbUrl;
           return {
             ok: true,
             output: lines.join("\n"),
@@ -2002,10 +2344,10 @@ async function executeToolUncached(
                 mime: shot.mime,
                 display: shot.display,
                 pointer: shot.pointer,
-                thumbUrl: shot.thumbUrl,
+                thumbUrl: displayThumb,
               },
             },
-            images: shot.dataUrl && !noVision ? [shot.dataUrl] : undefined,
+            images: shot.dataUrl && !noVision ? [modelImage ?? shot.dataUrl] : undefined,
           };
         } catch (e) {
           return {
@@ -2015,6 +2357,7 @@ async function executeToolUncached(
         }
       }
       case "computer_move": {
+        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{ pointer: { x: number; y: number } }>("computer_move", {
             x: args.x,
@@ -2022,7 +2365,11 @@ async function executeToolUncached(
           });
           return {
             ok: true,
-            output: `Pointer moved to (${result.pointer.x},${result.pointer.y}).`,
+            output:
+              `Pointer moved to (${result.pointer.x},${result.pointer.y}). ` +
+              "Before clicking, take a computer_screenshot: the cyan marker shows where the pointer is — " +
+              "if it is not on the intended target, move again using the screenshot's coordinate mapping. " +
+              "Click with computer_click and no x/y so it clicks exactly here.",
             data: result,
           };
         } catch (e) {
@@ -2030,6 +2377,7 @@ async function executeToolUncached(
         }
       }
       case "computer_click": {
+        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{
             pointer: { x: number; y: number };
@@ -2043,7 +2391,10 @@ async function executeToolUncached(
           });
           return {
             ok: true,
-            output: `${result.button === "left" ? "Left" : result.button === "right" ? "Right" : "Middle"}-clicked ${result.count > 1 ? `${result.count} times ` : ""}at (${result.pointer.x},${result.pointer.y}).`,
+            output:
+              `${result.button === "left" ? "Left" : result.button === "right" ? "Right" : "Middle"}-clicked ${result.count > 1 ? `${result.count} times ` : ""}at (${result.pointer.x},${result.pointer.y}). ` +
+              "Verify the result with a fresh computer_screenshot before doing anything else; if the wrong " +
+              "thing happened, recompute coordinates from the new screenshot's mapping instead of repeating this click.",
             data: result,
           };
         } catch (e) {
@@ -2051,6 +2402,7 @@ async function executeToolUncached(
         }
       }
       case "computer_scroll": {
+        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{
             pointer: { x: number; y: number };
@@ -2688,9 +3040,9 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   file_info: 'file_info(path) — get a path\'s size, type and last-modified time.',
   run_command: 'run_command(command, cwd?, timeout_secs=120, background=false) — run a shell command and capture its output. Set background=true for long-running processes such as npm run dev; it returns after ready output or a short startup wait. Use timeout_secs for foreground builds and tests.',
   computer_info: 'computer_info() — report screen size/origin, displays, pointer position and available desktop-control capabilities. Call this before clicking.',
-  computer_screenshot: 'computer_screenshot(display?, path?, max_width?, format?) — capture the screen (or one display) and return the image. Use it before and after UI actions to verify state.',
-  computer_move: 'computer_move(x, y) — move the real pointer to absolute screen coordinates.',
-  computer_click: 'computer_click(x?, y?, button="left", count=1) — click at absolute coordinates (or the current pointer) with the real mouse; asks approval.',
+  computer_screenshot: 'computer_screenshot(display?, path?, max_width?, format?) — capture the screen (or one display) and return the image with a red grid labelled in REAL screen coordinates, a cyan pointer marker, and an image→screen coordinate mapping. Use it before and after UI actions to verify state.',
+  computer_move: 'computer_move(x, y) — move the real pointer to absolute REAL screen coordinates (from the grid labels/mapping, never raw image pixels). Move first, screenshot to verify, then click.',
+  computer_click: 'computer_click(x?, y?, button="left", count=1) — click at absolute coordinates, or with x/y omitted at the current (already verified) pointer position; asks approval. Screenshot afterwards to verify the effect.',
   computer_scroll: 'computer_scroll(dy?, dx?, x?, y?) — scroll the mouse wheel, optionally moving first.',
   computer_type: 'computer_type(text) — type ASCII text into the focused window with the real keyboard; asks approval.',
   computer_key: 'computer_key(key) — press a key or shortcut such as "enter", "ctrl+s" or "alt+F4"; asks approval.',
@@ -2758,7 +3110,14 @@ Desktop control (Linux; real mouse + keyboard + screenshots):
 - \`computer_move(x, y)\`, \`computer_click(x?, y?, button?, count?)\`, \`computer_scroll(dy?, dx?, x?, y?)\` — absolute pointer control.
 - \`computer_type(text)\`, \`computer_key(key)\` — type text or press shortcuts in the focused window.
 - \`computer_open_app(app, args?)\` — launch a GUI app, URI or file in the user session.
-Computer-use loop: \`computer_info\` → \`computer_screenshot\` → move/click/type → \`computer_screenshot\` to verify. Coordinates are global screen pixels; when a screenshot is of a non-primary display, add that display's origin from \`computer_info\`. Prefer an app's CLI/API when it has one; use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval.
+Computer-use loop (follow strictly — clicking coordinates guessed from a downscaled screenshot without converting them is the #1 cause of clicking random places):
+1. \`computer_info\` once to learn the real screen size and display origins.
+2. \`computer_screenshot\`. The returned image has a red grid labelled in REAL screen coordinates and a cyan marker at the current pointer, and the result text gives the exact image→screen mapping (screenshots are usually downscaled, so image pixels ≠ screen pixels). Read your target's coordinates off the grid labels; if you measure a pixel position in the image instead, convert it with the mapping BEFORE moving. Never pass raw image pixel numbers to move/click.
+3. \`computer_move(x, y)\` to those coordinates first — do NOT click yet. Then \`computer_screenshot\` again and check the cyan pointer marker is actually on the intended target. If it is off, recompute from the new screenshot (use the marker-vs-target offset) and move again.
+4. Only then \`computer_click()\` with NO x/y (clicks at the verified pointer), or with the same coordinates. Then \`computer_screenshot\` to verify the effect (window opened/closed, focus changed).
+5. If the effect was wrong, do NOT repeat the same click. Re-read the fresh screenshot, work out where the pointer actually was versus the target, and correct by that offset.
+If a screenshot result says the image was omitted, this model is text-only and effectively blind: computer_move/computer_click/computer_scroll will REFUSE guessed coordinates. Never invent coordinates such as (0,0) or (1,1). Instead close/focus windows with computer_key (alt+F4 closes the focused window, alt+Tab switches, super opens the launcher), launch with computer_open_app, or use run_command window tools: \`wmctrl -l\` lists windows, \`xdotool search --name "<title>" windowclose\` closes a window by title. If a task truly needs visual pointing, tell the user a vision model is required for it.
+Prefer keyboard/app interfaces over pixel-hunting whenever possible (e.g. alt+F4 to close the focused window, clicking a taskbar/dock icon is a last resort, an app's CLI/API beats the mouse entirely). Use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval.
 Agent swarms:
 - \`spawn_agents(agents, desktop?, max_rounds?)\` — run 1–8 independent sub-agents in parallel over the same workspace. Each agent has its own context and tool loop and returns a report; you merge the reports into the final answer. Give each a distinct, self-contained task. Pass \`desktop="shared"\` if they need the real mouse/screen (rounds are serialized), \`desktop="none"\` for pure file/research work, or \`desktop="virtual"\` to give each agent its own isolated screen and pointer (Linux/Xvfb) for simultaneous app control. Use a swarm for genuinely decomposable tasks; for a single small task, just do it yourself. Approving the call lets the sub-agents work without further per-action prompts.
 

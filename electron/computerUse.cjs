@@ -395,7 +395,7 @@ async function info() {
     ...(layout || {}),
     ...(lastHelperError ? { error: lastHelperError } : {}),
     notes: uinput
-      ? 'Pointer coordinates are global screen pixels. Screenshots are per display; add the display origin to image coordinates before clicking on secondary displays.'
+      ? 'Pointer coordinates are global screen pixels (display bounds). Screenshots may be downscaled: multiply image pixel coordinates by (display width / image width) and add the display origin before clicking — the screenshot result states the exact numbers. Screenshots are per display.'
       : 'Desktop input is unavailable; screenshots and launching apps still work.',
   }
 }
@@ -530,9 +530,14 @@ async function screenshot(args = {}) {
     pointer: { ...lastPointer },
     capturedAt: new Date().toISOString(),
     note:
-      `Screenshot saved to ${path}. Image coordinates are relative to display ` +
-      `${displayIndex} (origin ${display.bounds.x},${display.bounds.y}). ` +
-      `Pointer is at ${lastPointer.x},${lastPointer.y}.`,
+      `Screenshot saved to ${path}. This image is ${size.width}x${size.height} pixels, ` +
+      `but display ${displayIndex} is ${display.bounds.width}x${display.bounds.height} at origin ` +
+      `(${display.bounds.x},${display.bounds.y}). The image may be downscaled: to convert a point ` +
+      `seen at image pixel (ix,iy) to real screen coordinates, compute ` +
+      `x = ${display.bounds.x} + ix * ${(display.bounds.width / size.width).toFixed(3)} and ` +
+      `y = ${display.bounds.y} + iy * ${(display.bounds.height / size.height).toFixed(3)}. ` +
+      `Do NOT use image pixels directly as screen coordinates unless the sizes match. ` +
+      `Pointer is at screen (${lastPointer.x},${lastPointer.y}).`,
   }
 }
 
@@ -1351,9 +1356,12 @@ async function virtualScreenshot(record, args = {}) {
     pointer: { ...record.pointer },
     capturedAt: new Date().toISOString(),
     note:
-      `Screenshot of isolated virtual desktop ${record.display} ` +
-      `(${record.width}x${record.height}) saved to ${path}. Coordinates are ` +
-      `local to this desktop; pointer is at ${record.pointer.x},${record.pointer.y}.`,
+      `Screenshot of isolated virtual desktop ${record.display} saved to ${path}. ` +
+      `This image is ${size.width}x${size.height} pixels; the real desktop is ` +
+      `${record.width}x${record.height} at origin (0,0). To convert a point seen at image ` +
+      `pixel (ix,iy) to desktop coordinates, compute x = ix * ${(record.width / size.width).toFixed(3)} ` +
+      `and y = iy * ${(record.height / size.height).toFixed(3)}. Do NOT use image pixels directly ` +
+      `as desktop coordinates unless the sizes match. Pointer is at (${record.pointer.x},${record.pointer.y}).`,
   }
 }
 
