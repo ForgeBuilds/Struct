@@ -29,7 +29,7 @@ import {
   type MediaEditorState,
   type MediaEditorVideoState,
 } from "../mediaEditorState";
-import { IoArrowBackOutline, IoArrowForward, IoPauseOutline, IoPlay } from "react-icons/io5";
+import { IoPauseOutline, IoPlay } from "react-icons/io5";
 
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"];
 const VIDEO_EXTS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
@@ -1582,20 +1582,20 @@ export default function MediaEditor({
 //  already has a similar implementation inside the editor anyways so ts
 //  lowk useless but imma keep it for later uses
 //ok i lied its needed
-  const manualOpen = async () => {
-    const paths = await openDialog({
-      title: "Open media in editor",
-      multiple: false,
-      filters: [
-        { name: "Media", extensions: [...IMAGE_EXTS, ...VIDEO_EXTS] },
-        { name: "All files", extensions: ["*"] },
-      ],
-    });
-    if (paths[0]) {
-      setPathDraft(paths[0]);
-      void runOpen(paths[0]);
-    }
-  };
+  // const manualOpen = async () => {
+  //   const paths = await openDialog({
+  //     title: "Open media in editor",
+  //     multiple: false,
+  //     filters: [
+  //       { name: "Media", extensions: [...IMAGE_EXTS, ...VIDEO_EXTS] },
+  //       { name: "All files", extensions: ["*"] },
+  //     ],
+  //   });
+  //   if (paths[0]) {
+  //     setPathDraft(paths[0]);
+  //     void runOpen(paths[0]);
+  //   }
+  // };
 
   const runOpen = async (path: string) => {
     setBusy(true);
