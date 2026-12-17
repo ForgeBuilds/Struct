@@ -888,6 +888,15 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         export_height: { type: "integer", description: "Video: export height cap in px (null = source)." },
         export_crf: { type: "integer", description: "Video: x264 CRF quality 0..51 (lower = better, default 20)." },
         mute_audio: { type: "boolean", description: "Video: drop audio from exports." },
+        video_crop: { type: "object", description: "Video crop {x,y,width,height} as 0..1 fractions of the frame (null clears)." },
+        denoise: { type: "boolean", description: "Video: spatial denoise (hqdn3d) on export." },
+        deinterlace: { type: "boolean", description: "Video: deinterlace (yadif) on export." },
+        stabilize: { type: "boolean", description: "Video: deshake stabilization on export." },
+        normalize_audio: { type: "boolean", description: "Video: loudness-normalize audio on export." },
+        audio_volume_db: { type: "number", description: "Video: extra audio gain in dB (-20..20)." },
+        loop_count: { type: "integer", description: "Video: repeat the trimmed range N times (1..5)." },
+        boomerang: { type: "boolean", description: "Video: append the reversed clip (forward + backward) on export." },
+        export_storyboard: { type: "boolean", description: "Video: export a 5x4 contact-sheet JPEG of the trimmed range (reported as exportedPath)." },
         loop: { type: "boolean", description: "Video: loop playback on/off." },
         volume: { type: "number", description: "Video: volume 0..1." },
         offset: { type: "object", description: "View pan offset in px {x, y} (where the media sits in its stage; dragging in the UI updates this). Double-clicking the media re-centers." },
@@ -1703,7 +1712,7 @@ async function executeToolUncached(
   const summarizeMediaState = (s: MediaEditorState): string =>
     s.kind === "image"
       ? `Image ${s.width}x${s.height}, adjustments=${JSON.stringify(s.adjustments)}, exposure=${s.exposure}, temperature=${s.temperature}, tint=${s.tint}, sharpen=${s.sharpen}, vignette=${s.vignette}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, crop=${s.crop ? JSON.stringify(s.crop) : "none"}, resizeWidth=${s.resizeWidth ?? "source"}, border=${s.borderWidth} ${s.borderColor}, cornerRadius=${s.cornerRadius}, offset=${JSON.stringify(s.offset)}, brushStrokes=${s.strokes.length}, texts=${s.texts.length}, shapes=${(s.shapes ?? []).length}, redactions=${(s.redactions ?? []).length}`
-      : `Video ${s.width ?? "?"}x${s.height ?? "?"} duration=${s.durationSecs.toFixed(2)}s, trim=${s.trimStartSecs.toFixed(2)}s..${s.trimEndSecs.toFixed(2)}s, playhead=${s.currentSecs.toFixed(2)}s, offset=${JSON.stringify(s.offset)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, exportSpeed=${s.exportSpeed}, exportHeight=${s.exportHeight ?? "source"}, crf=${s.exportCrf}, fades=${s.fadeInSecs}/${s.fadeOutSecs}s, reverse=${s.reverse}, mute=${s.muteAudio}, caption=${s.captionEnabled ? JSON.stringify(s.captionText) : "off"}`;
+      : `Video ${s.width ?? "?"}x${s.height ?? "?"} duration=${s.durationSecs.toFixed(2)}s, trim=${s.trimStartSecs.toFixed(2)}s..${s.trimEndSecs.toFixed(2)}s, playhead=${s.currentSecs.toFixed(2)}s, offset=${JSON.stringify(s.offset)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, exportSpeed=${s.exportSpeed}, exportHeight=${s.exportHeight ?? "source"}, crf=${s.exportCrf}, fades=${s.fadeInSecs}/${s.fadeOutSecs}s, reverse=${s.reverse}, mute=${s.muteAudio}, caption=${s.captionEnabled ? JSON.stringify(s.captionText) : "off"}, crop=${s.crop ? JSON.stringify(s.crop) : "none"}, denoise=${s.denoise}, deinterlace=${s.deinterlace}, stabilize=${s.stabilize}, normalizeAudio=${s.normalizeAudio}, audioGain=${s.audioVolumeDb}dB, loopCount=${s.loopCount}, boomerang=${s.boomerang}`;
 
   if (name === "open_browser_preview") {
     const url = typeof args.url === "string" ? args.url.trim() : "";
@@ -2769,6 +2778,28 @@ async function executeToolUncached(
         else if (num(args.export_height) !== undefined) ops.exportHeight = num(args.export_height);
         if (typeof args.reverse === "boolean") ops.reverse = args.reverse;
         if (typeof args.mute_audio === "boolean") ops.muteAudio = args.mute_audio;
+        for (const [argName, opName] of [
+          ["denoise", "denoise"],
+          ["deinterlace", "deinterlace"],
+          ["stabilize", "stabilize"],
+          ["normalize_audio", "normalizeAudio"],
+          ["boomerang", "boomerang"],
+        ] as const) {
+          if (typeof args[argName] === "boolean") ops[opName] = args[argName] as boolean;
+        }
+        if (num(args.audio_volume_db) !== undefined) ops.audioVolumeDb = num(args.audio_volume_db);
+        if (num(args.loop_count) !== undefined) ops.loopCount = Math.round(num(args.loop_count) as number);
+        if (args.export_storyboard === true) ops.exportStoryboard = true;
+        if (args.video_crop === null) ops.videoCrop = null;
+        else if (args.video_crop && typeof args.video_crop === "object") {
+          const c = args.video_crop as Record<string, unknown>;
+          ops.videoCrop = {
+            x: num(c.x) ?? 0,
+            y: num(c.y) ?? 0,
+            width: num(c.width) ?? 1,
+            height: num(c.height) ?? 1,
+          };
+        }
         if (args.clear_shapes === true) ops.clearShapes = true;
         if (args.clear_redactions === true) ops.clearRedactions = true;
         if (num(args.delete_text_index) !== undefined) ops.deleteTextIndex = Math.round(num(args.delete_text_index) as number);

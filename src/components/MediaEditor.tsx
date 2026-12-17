@@ -29,7 +29,7 @@ import {
   type MediaEditorState,
   type MediaEditorVideoState,
 } from "../mediaEditorState";
-import { IoArrowBackOutline, IoArrowForward, IoClose, IoImageOutline, IoImageSharp, IoOpen, IoVideocamOffSharp, IoVideocamOutline, IoVideocamSharp } from "react-icons/io5";
+import { IoArrowBackOutline, IoArrowForward, IoPauseOutline, IoPlay } from "react-icons/io5";
 
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"];
 const VIDEO_EXTS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
@@ -317,6 +317,83 @@ function renderImageCanvas(
 
 type ToolMode = "move" | "crop" | "brush" | "pick" | "pan";
 
+interface EditorMenuItem {
+  /** Menu text, e.g. "Open image". Omitted for separators. */
+  label?: string;
+  action?: () => void;
+  disabled?: boolean;
+  separator?: boolean;
+}
+
+/* */
+//Dropdown function for the editor menu
+function EditorMenu({
+  label,
+  open,
+  onToggle,
+  onClose,
+  items,
+}: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  items: EditorMenuItem[];
+}) {
+  return (
+    <div
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={onToggle}
+        className={`flex items-center gap-1 rounded-[4px] px-2 py-[3px] text-[12px] leading-5 transition-colors [&_svg]:h-3.5 [&_svg]:w-3.5 ${
+          open
+            ? "bg-(--fill-1) text-[var(--text-primary)]"
+            : "text-[var(--text-secondary)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+        }`}
+      >
+        {label}
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={onClose} />
+          <div
+            role="menu"
+            aria-label={label}
+            className="absolute left-0 top-full z-50 mt-0.5 min-w-44 rounded-md bg-[var(--bg-elevated)] p-1 shadow-xl ring-1 ring-white/10"
+          >
+            {items.map((item, i) =>
+              item.separator ? (
+                <div key={i} className="my-1 border-t border-(--border)" />
+              ) : (
+                <button
+                  key={i}
+                  type="button"
+                  role="menuitem"
+                  disabled={item.disabled}
+                  onClick={() => {
+                    onClose();
+                    item.action?.();
+                  }}
+                  className="flex min-h-[24px] w-full items-center gap-1.5 rounded-[3px] px-2 text-left text-[12px] text-[var(--text-primary)] transition-colors hover:bg-(--fill-1) disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:h-3.5 [&_svg]:w-3.5 [&_svg]:shrink-0"
+                >
+                  {item.label}
+                </button>
+              ),
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Labelled range slider used by the editor sidebars. */
 function DocSlider({
   label,
@@ -389,6 +466,7 @@ export default function MediaEditor({
   const [brushSize, setBrushSize] = useState(0.012);
   const [brushOpacity, setBrushOpacity] = useState(1);
   const [editorTab, setEditorTab] = useState("adjust");
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [sidebarHidden, setSidebarHidden] = useState(false);
   /** Show the unedited source while held (before/after compare). */
   const [compare, setCompare] = useState(false);
@@ -637,6 +715,8 @@ export default function MediaEditor({
       setPlaying(false);
       frameUrlRef.current = null;
       historyRef.current = [];
+      redoRef.current = [];
+      bumpHist();
       if (IMAGE_EXTS.includes(ext)) {
         const dataUrl = await invoke<string>("fs_read_file_base64", { path });
         const img = await loadHtmlImage(dataUrl);
@@ -739,7 +819,7 @@ export default function MediaEditor({
       }
       throw new Error(`Unsupported file type ".${ext}" — open an image (${IMAGE_EXTS.join(", ")}) or video (${VIDEO_EXTS.join(", ")}).`);
     },
-    [buildFilmstrip, extractFrame, probeVideo, setDoc],
+    [buildFilmstrip, bumpHist, extractFrame, probeVideo, setDoc],
   );
 
   const seekVideo = useCallback(
@@ -924,6 +1004,21 @@ export default function MediaEditor({
     return out;
   }, []);
 
+  /** Export a 5x4 contact sheet of the trimmed range. */
+  const exportVideoStoryboard = useCallback(async (): Promise<string> => {
+    const cur = docRef.current?.kind === "video" ? docRef.current : null;
+    if (!cur) throw new Error("No video is open.");
+    const out = cur.path.replace(/\.[^.]+$/, ".storyboard.jpg");
+    const dur = Math.max(0.5, cur.trimEndSecs - cur.trimStartSecs);
+    const fps = Math.max(0.02, 20 / dur);
+    const res = await runShell(
+      `ffmpeg -y -v error -ss ${cur.trimStartSecs} -i ${shQuote(cur.path)} -t ${dur} -vf ${shQuote(`fps=${fps.toFixed(4)},scale=320:-1,tile=5x4:padding=4:margin=4`)} -frames:v 1 ${shQuote(out)}`,
+      300,
+    );
+    if (res.exitCode !== 0) throw new Error(`Storyboard export failed: ${(res.stderr || res.stdout).slice(0, 800)}`);
+    return out;
+  }, []);
+
   /** Save the frame at the playhead as a JPEG next to the video. */
   const extractFrameToFile = useCallback(
     async (docToSave?: MediaEditorVideoState): Promise<string> => {
@@ -976,7 +1071,7 @@ export default function MediaEditor({
     return exportVideoTrim(cur);
   }, [exportImageTo, exportVideoTrim]);
 
-  
+  //default values that are in place when an image is loaded in for the first time
   const applyOps = useCallback(
     async (ops: MediaEditorOps): Promise<{ state: MediaEditorState; exportedPath?: string }> => {
       const cur = docRef.current;
@@ -1240,12 +1335,15 @@ export default function MediaEditor({
       if (ops.extractFrame && next.kind === "video") {
         exportedPath = await extractFrameToFile(next);
       }
+      if (ops.exportStoryboard && next.kind === "video") {
+        exportedPath = await exportVideoStoryboard();
+      }
       if (ops.exportFile) {
         exportedPath = (await exportFile()) ?? exportedPath;
       }
       return { state: next, exportedPath };
     },
-    [exportFile, extractFrameToFile, pushHistory, seekVideo, setDoc, undo],
+    [exportFile, extractFrameToFile, exportVideoStoryboard, pushHistory, seekVideo, setDoc, undo],
   );
 
   const snapshotDataUrl = useCallback(async (): Promise<string | null> => {
@@ -1433,7 +1531,12 @@ export default function MediaEditor({
       });
     } else if (drag.kind === "brush") {
       drag.stroke.points.push(p);
-      setDoc({ ...cur, strokes: [...cur.strokes, drag.stroke] });
+      // Replace the in-progress stroke instead of appending a new entry on
+      // every move (that made one drag dozens of undo steps).
+      const strokes = [...cur.strokes];
+      if (strokes.length > 0) strokes[strokes.length - 1] = { ...drag.stroke, points: [...drag.stroke.points] };
+      else strokes.push(drag.stroke);
+      setDoc({ ...cur, strokes });
     } else if (drag.kind === "text") {
       const texts = cur.texts.map((t, i) =>
         i === drag.index ? { ...t, x: clamp01(p.x - drag.dx), y: clamp01(p.y - drag.dy) } : t,
@@ -1476,7 +1579,9 @@ export default function MediaEditor({
       void runOpen(paths[0]);
     }
   };
-
+//  already has a similar implementation inside the editor anyways so ts
+//  lowk useless but imma keep it for later uses
+//ok i lied its needed
   const manualOpen = async () => {
     const paths = await openDialog({
       title: "Open media in editor",
@@ -1524,6 +1629,7 @@ export default function MediaEditor({
     if (sliderSnap.current) {
       historyRef.current.push(sliderSnap.current);
       sliderSnap.current = null;
+      bumpHist();
     }
   };
   const patchImage = (patch: Partial<MediaEditorImageState>) => {
@@ -1668,8 +1774,119 @@ export default function MediaEditor({
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, undo, redo, seekVideo, saveImage, saveVideo, togglePlay, setDoc]);
 
+  const runExport = async (label: string, fn: () => Promise<string>) => {
+    setBusy(true);
+    try {
+      setMsg(`${label} saved to ${await fn()}`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const img = doc?.kind === "image" ? doc : null;
   const vid = doc?.kind === "video" ? doc : null;
+
+  /* ── Menu bar (VS Code-style dropdowns) ───────────────────────────── */
+  const fileMenu: EditorMenuItem[] = [
+    // { label: "Open media", action: () => void manualOpen() },
+    { label: "Open images", action: () => void openKind("image") },
+    { label: "Open Videos", action: () => void openKind("video") },
+    { label: "Input Path", action: () => setPathOpen(true) },
+    { separator: true },
+    ...(img
+      ? [
+          { label: "Save", action: () => void saveImage(true), disabled: busy },
+          { label: "Save as…", action: () => void saveImage(false), disabled: busy },
+        ]
+      : []),
+    ...(vid
+      ? [
+          { label: "Export trim", action: () => void saveVideo(), disabled: busy },
+          { label: "Export GIF", action: () => void runExport("GIF", exportVideoGif), disabled: busy },
+          { label: "Extract MP3", action: () => void runExport("MP3", exportVideoAudio), disabled: busy || !vid.hasAudio },
+          { label: "Extract WAV", action: () => void runExport("WAV", exportVideoWav), disabled: busy || !vid.hasAudio },
+          { label: "Save frame", action: () => void runExport("Frame", () => extractFrameToFile(vid)), disabled: busy },
+          { label: "Export storyboard", action: () => void runExport("Storyboard", exportVideoStoryboard), disabled: busy },
+        ]
+      : []),
+    { separator: true },
+    {
+      label: "Close media",
+      action: () => {
+        setVideoSrc(null);
+        setFrameUrl(null);
+        setStripUrl(null);
+        setDoc(null);
+        setMsg("");
+      },
+      disabled: !doc,
+    },
+  ];
+  const editMenu: EditorMenuItem[] = [
+    { label: "Undo", action: () => undo(), disabled: histLen === 0 },
+    { label: "Redo", action: () => redo(), disabled: redoLen === 0 },
+    { separator: true },
+    ...(img
+      ? [
+          {
+            label: "Clear brush & text",
+            action: () => act((c) => ({ ...c, strokes: [], texts: [] })),
+          },
+          { label: "Clear shapes", action: () => act((c) => ({ ...c, shapes: [] })) },
+          { label: "Clear redactions", action: () => act((c) => ({ ...c, redactions: [] })) },
+          {
+            label: "Reset all",
+            action: () =>
+              act((c) => ({
+                ...c,
+                adjustments: { ...DEFAULT_ADJUSTMENTS },
+                exposure: 0,
+                temperature: 0,
+                tint: 0,
+                sharpen: 0,
+                vignette: 0,
+                rotation: 0,
+                flipH: false,
+                flipV: false,
+                crop: null,
+                resizeWidth: null,
+                borderWidth: 0,
+                cornerRadius: 0,
+                strokes: [],
+                texts: [],
+                shapes: [],
+                redactions: [],
+              })),
+          },
+        ]
+      : vid
+        ? [
+            { label: "Trim: full range", action: () => setDoc({ ...vid, trimStartSecs: 0, trimEndSecs: vid.durationSecs }) },
+            { label: "Reset color", action: () => setDoc({ ...vid, adjustments: { ...DEFAULT_ADJUSTMENTS } }) },
+          ]
+        : []),
+  ];
+  const viewMenu: EditorMenuItem[] = [
+    ...(img
+      ? [
+          { label: "Zoom: fit", action: () => setZoomPct(null) },
+          { label: "Zoom: 100%", action: () => setZoomPct(100) },
+          { label: "Zoom: 200%", action: () => setZoomPct(200) },
+          { separator: true },
+          { label: compare ? "Compare: on (original)" : "Compare: original", action: () => setCompare((v) => !v) },
+        ]
+      : []),
+    { label: "Re-center media", action: resetOffset },
+    {
+      label: sidebarHidden ? "Show sidebar" : "Hide sidebar",
+      action: () => setSidebarHidden((v) => !v),
+    },
+  ];
+  const aiMenu: EditorMenuItem[] = [
+    { label: "AI edit…", action: () => setEditorTab("ai") },
+  ];
   const vidAdj = vid?.adjustments ?? DEFAULT_ADJUSTMENTS;
   const videoCssFilter = `brightness(${vidAdj.brightness}%) contrast(${vidAdj.contrast}%) saturate(${vidAdj.saturation}%) hue-rotate(${vidAdj.hue}deg) sepia(${vidAdj.sepia}%) grayscale(${vidAdj.grayscale}%) invert(${vidAdj.invert}%) blur(${vidAdj.blur}px)`;
 
@@ -1690,6 +1907,7 @@ export default function MediaEditor({
       ? [
           { id: "trim", label: "Trim" },
           { id: "color", label: "Color" },
+          { id: "effects", label: "Effects" },
           { id: "export", label: "Export" },
         ]
       : [];
@@ -1701,166 +1919,54 @@ export default function MediaEditor({
   /** Shown when this sidebar group belongs to the selected tab. */
   const groupClass = (tab: string) => (editorTab === tab ? "contents" : "hidden");
 
+  // Defined after navTabs/gotoTab so the menu can reference them.
+  const toolsMenu: EditorMenuItem[] = navTabs.map((tab) => ({
+    label: activeTab === tab.id ? `${tab.label} ✓` : tab.label,
+    action: () => gotoTab(tab),
+  }));
+  const videoMenu: EditorMenuItem[] = vid
+    ? [
+        { label: playing ? "Pause" : "Play", action: () => togglePlay() },
+        { label: "Step −1s", action: () => void seekVideo(vid.currentSecs - 1) },
+        { label: "Step +1s", action: () => void seekVideo(vid.currentSecs + 1) },
+        { label: "Frame −1", action: () => void seekVideo(vid.currentSecs - 1 / 30) },
+        { label: "Frame +1", action: () => void seekVideo(vid.currentSecs + 1 / 30) },
+        { label: "Go to start", action: () => void seekVideo(0) },
+        { separator: true },
+        { label: vid.loop ? "Loop: on" : "Loop: off", action: () => setDoc({ ...vid, loop: !vid.loop }) },
+        { label: muted ? "Sound: muted" : "Sound: on", action: () => setMuted((v) => !v) },
+        ...([0.5, 1, 1.5, 2] as const).map((r) => ({
+          label: `Speed: ${r}×${rate === r ? " ✓" : ""}`,
+          action: () => {
+            setRate(r);
+            if (videoRef.current) videoRef.current.playbackRate = r;
+          },
+        })),
+        { separator: true },
+        { label: "Set trim start here", action: () => setDoc({ ...vid, trimStartSecs: Math.min(vid.currentSecs, vid.trimEndSecs) }) },
+        { label: "Set trim end here", action: () => setDoc({ ...vid, trimEndSecs: Math.max(vid.currentSecs, vid.trimStartSecs) }) },
+        { separator: true },
+        isFullscreen
+          ? { label: "Exit fullscreen", action: () => void document.exitFullscreen().catch(() => undefined) }
+          : { label: "Fullscreen", action: () => void stageRef.current?.requestFullscreen().catch(() => undefined) },
+      ]
+    : [];
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-(--bg-panel) rounded-2xl">
-      {/* Header */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2">
-        <button
-          type="button"
-          onClick={() => void manualOpen()}
-          className="rounded bg-(--fill-1) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-2)"
-        >
-          Image/Video
-        </button>
-        <button
-          type="button"
-          aria-expanded={pathOpen}
-          aria-label="Toggle file path input"
-          onClick={() => setPathOpen((v) => !v)}
-          title="File path"
-          className={`flex items-center gap-1 rounded px-2 py-1.5 text-[11.5px] transition ${pathOpen ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"}`}
-        >
-          Path{" "}
-          <span aria-hidden className={`text-[8px] opacity-60 transition-transform duration-200 ${pathOpen ? "rotate-180" : ""}`}>▼</span>
-        </button>
-        {img && (
-          <>
-            <button type="button" onClick={() => void saveImage(false)} disabled={busy} className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50">
-              Save as…
-            </button>
-            <button type="button" onClick={() => void saveImage(true)} disabled={busy} className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50">
-              Save (overwrite)
-            </button>
-          </>
-        )}
-        {vid && (
-          <button type="button" onClick={() => void saveVideo()} disabled={busy} className="rounded bg-(--fill-2) px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50">
-            Export trim…
-          </button>
-        )}
+      {/* Menu bar: VS Code-style dropdowns keep the chrome to one compact row. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-(--border) px-2 py-1" role="menubar" aria-label="Editor menu">
+        <EditorMenu label="File" open={openMenu === "file"} onToggle={() => setOpenMenu(openMenu === "file" ? null : "file")} onClose={() => setOpenMenu(null)} items={fileMenu} />
+        <EditorMenu label="Edit" open={openMenu === "edit"} onToggle={() => setOpenMenu(openMenu === "edit" ? null : "edit")} onClose={() => setOpenMenu(null)} items={editMenu} />
+        <EditorMenu label="View" open={openMenu === "view"} onToggle={() => setOpenMenu(openMenu === "view" ? null : "view")} onClose={() => setOpenMenu(null)} items={viewMenu} />
+        {doc && <EditorMenu label="Tools" open={openMenu === "tools"} onToggle={() => setOpenMenu(openMenu === "tools" ? null : "tools")} onClose={() => setOpenMenu(null)} items={toolsMenu} />}
+        {vid && <EditorMenu label="Video" open={openMenu === "video"} onToggle={() => setOpenMenu(openMenu === "video" ? null : "video")} onClose={() => setOpenMenu(null)} items={videoMenu} />}
+        {img && <EditorMenu label="Agent" open={openMenu === "ai"} onToggle={() => setOpenMenu(openMenu === "ai" ? null : "ai")} onClose={() => setOpenMenu(null)} items={aiMenu} />}
+        <span className="ml-auto truncate pl-2 text-[11px] text-[var(--text-faint)]" title={doc?.path}>
+          {doc ? doc.path : ""}
+        </span>
       </div>
 
-      {/* In-editor navbar: mode tabs (drive tool + jump sidebar section),
-          zoom/transport, current file, undo/redo, re-center. */}
-      <nav
-        aria-label="Editor navigation"
-        className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-(--border) px-3 py-1.5"
-      >
-        {navTabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            aria-pressed={activeTab === tab.id}
-            onClick={() => gotoTab(tab)}
-            className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
-              activeTab === tab.id
-                ? "bg-(--fill-2) text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-        {img && (
-          <>
-            <span className="mx-1 h-4 w-px bg-white/10" />
-            <span className="text-[10px] text-[var(--text-muted)]">Zoom</span>
-            {(
-              [
-                ["Fit", null],
-                ["100%", 100],
-                ["200%", 200],
-              ] as Array<[string, number | null]>
-            ).map(([label, v]) => (
-              <button
-                key={label}
-                type="button"
-                aria-pressed={zoomPct === v}
-                aria-label={`Zoom ${label}`}
-                onClick={() => setZoomPct(v)}
-                className={`rounded px-2 py-0.5 text-[10.5px] transition ${zoomPct === v ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
-              >
-                {label}
-              </button>
-            ))}
-            <button
-              type="button"
-              aria-pressed={compare}
-              aria-label="Compare with original"
-              title="Hold to see the unedited original"
-              onPointerDown={() => setCompare(true)}
-              onPointerUp={() => setCompare(false)}
-              onPointerLeave={() => setCompare(false)}
-              className={`rounded px-2 py-0.5 text-[10.5px] transition ${compare ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
-            >
-              Compare
-            </button>
-          </>
-        )}
-        {vid && (
-          <>
-            <span className="mx-1 h-4 w-px bg-white/10" />
-            <button
-              type="button"
-              aria-label={playing ? "Pause video" : "Play video"}
-              onClick={togglePlay}
-              className="rounded bg-(--fill-2) px-2.5 py-1 text-[11px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
-            >
-              {playing ? "Pause" : "Play"}
-            </button>
-            <span className="tabular-nums text-[10.5px] text-[var(--text-muted)]">
-              {vid.currentSecs.toFixed(1)}s / {vid.durationSecs.toFixed(1)}s
-            </span>
-          </>
-        )}
-        <button
-          type="button"
-          aria-label="Undo edit"
-          title="Undo (Ctrl+Z)"
-          disabled={histLen === 0}
-          onClick={() => undo()}
-          className="rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          ↩ Undo
-        </button>
-        <button
-          type="button"
-          aria-label="Redo edit"
-          title="Redo (Ctrl+Shift+Z)"
-          disabled={redoLen === 0}
-          onClick={() => redo()}
-          className="rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          ↪ Redo
-        </button>
-        <button
-          type="button"
-          aria-label="Re-center media"
-          title="Re-center media (or double-click it)"
-          onClick={resetOffset}
-          className="rounded px-2 py-1 text-[15px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
-        >
-          ⌖
-        </button>
-
-        <button
-          type="button"
-          aria-label={sidebarHidden ? "Show sidebar" : "Hide sidebar"}
-          title={sidebarHidden ? "Show the tools sidebar" : "Hide the tools sidebar (more canvas)"}
-          onClick={() => setSidebarHidden((v) => !v)}
-          className={`rounded px-2 py-1 text-[11px] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)] ${sidebarHidden ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}
-        >
-          {sidebarHidden ? <IoArrowForward/> : <IoArrowBackOutline/>}
-        </button>
-        <span
-          className="min-w-0 flex-1 truncate text-center text-[11px] text-[var(--text-muted)]"
-          title={doc?.path}
-        >
-          
-          {doc ? doc.path.split(/[\\/]/).pop() : ""}
-        </span>
-        
-      </nav>
 
       {/* File-path slide-in: stays closed until pulled open via the Path toggle. */}
       <div
@@ -1936,14 +2042,14 @@ export default function MediaEditor({
                   onClick={() => void openKind("image")}
                   className="rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
                 >
-                  <IoImageSharp/>
+                  Open image…
                 </button>
                 <button
                   type="button"
                   onClick={() => void openKind("video")}
                   className="rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
                 >
-                  <IoVideocamSharp/>
+                  Open video…
                 </button>
               </div>
             </div>
@@ -2019,9 +2125,9 @@ export default function MediaEditor({
                     if (el.paused) void el.play().catch(() => undefined);
                     else el.pause();
                   }}
-                  className="rounded bg-(--fill-2) px-2.5 py-1 text-[11px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+                  className="h-6 rounded-md bg-(--fill-1) px-2 text-[11.5px] text-[var(--text-primary)] transition-colors hover:bg-(--fill-2)"
                 >
-                  {playing ? "Pause" : "Play"}
+                  {playing ? <IoPauseOutline/> : <IoPlay/>}
                 </button>
                 <button type="button" aria-label="Step back 1 second" onClick={() => void seekVideo(vid.currentSecs - 1)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">-1s</button>
                 <button type="button" aria-label="Step forward 1 second" onClick={() => void seekVideo(vid.currentSecs + 1)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">+1s</button>
@@ -2324,15 +2430,8 @@ export default function MediaEditor({
                     value={img.adjustments[key]}
                     aria-label={label}
                     className="w-full"
-                    onPointerDown={() => {
-                      sliderSnap.current = JSON.stringify(docRef.current);
-                    }}
-                    onPointerUp={() => {
-                      if (sliderSnap.current) {
-                        historyRef.current.push(sliderSnap.current);
-                        sliderSnap.current = null;
-                      }
-                    }}
+                    onPointerDown={commitStart}
+                    onPointerUp={commitEnd}
                     onChange={(e) => adjust({ [key]: Number(e.target.value) } as Partial<ImageAdjustments>, false)}
                   />
                 </label>
@@ -2366,15 +2465,8 @@ export default function MediaEditor({
                   value={img.vignette}
                   aria-label="Vignette"
                   className="w-full"
-                  onPointerDown={() => {
-                    sliderSnap.current = JSON.stringify(docRef.current);
-                  }}
-                  onPointerUp={() => {
-                    if (sliderSnap.current) {
-                      historyRef.current.push(sliderSnap.current);
-                      sliderSnap.current = null;
-                    }
-                  }}
+                  onPointerDown={commitStart}
+                    onPointerUp={commitEnd}
                   onChange={(e) => {
                     const cur = docRef.current;
                     if (cur?.kind === "image") setDoc({ ...cur, vignette: Number(e.target.value) });
@@ -2804,7 +2896,99 @@ export default function MediaEditor({
               );
             })}
             </div>
+            <div className={groupClass("effects")}>
+            <div id="ed-veffects" className="flex flex-col gap-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Effects &amp; audio</div>
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    ["denoise", "Denoise"],
+                    ["deinterlace", "Deinterlace"],
+                    ["stabilize", "Stabilize"],
+                    ["normalizeAudio", "Normalize audio"],
+                    ["boomerang", "Boomerang"],
+                  ] as Array<[keyof MediaEditorVideoState, string]>
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={Boolean(vid[key])}
+                    aria-label={label}
+                    onClick={() => setDoc({ ...vid, [key]: !vid[key] })}
+                    className={`rounded px-2 py-1 text-[11px] transition ${vid[key] ? "bg-(--fill-2) text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-(--fill-1)"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="block">
+                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Loop count</span><span className="tabular-nums">×{vid.loopCount}</span></span>
+                <input type="range" min={1} max={5} step={1} value={vid.loopCount} aria-label="Loop count" className="w-full"
+                  onChange={(e) => setDoc({ ...vid, loopCount: Number(e.target.value) })} />
+              </label>
+              <label className="block">
+                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Audio gain</span><span className="tabular-nums">{vid.audioVolumeDb > 0 ? "+" : ""}{vid.audioVolumeDb} dB</span></span>
+                <input type="range" min={-20} max={20} step={1} value={vid.audioVolumeDb} aria-label="Audio gain dB" className="w-full"
+                  onChange={(e) => setDoc({ ...vid, audioVolumeDb: Number(e.target.value) })} />
+              </label>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Crop</div>
+              {(
+                [
+                  ["9:16", 9 / 16],
+                  ["1:1", 1],
+                  ["16:9", 16 / 9],
+                ] as Array<[string, number]>
+              ).map(([label, ratio]) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-label={`Center crop ${label}`}
+                  onClick={() => {
+                    const w = vid.width ?? 1280;
+                    const h = vid.height ?? 720;
+                    const srcRatio = w / h;
+                    const cw = srcRatio > ratio ? ratio / srcRatio : 1;
+                    const ch = srcRatio > ratio ? 1 : srcRatio / ratio;
+                    setDoc({ ...vid, crop: { x: (1 - cw) / 2, y: (1 - ch) / 2, width: cw, height: ch } });
+                  }}
+                  className="w-fit rounded px-2 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                >
+                  Center crop {label}
+                </button>
+              ))}
+              {vid.crop ? (
+                <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                  <span className="flex-1 tabular-nums">{Math.round(vid.crop.width * 100)}% × {Math.round(vid.crop.height * 100)}% @ {Math.round(vid.crop.x * 100)},{Math.round(vid.crop.y * 100)}</span>
+                  <button type="button" aria-label="Clear video crop" onClick={() => setDoc({ ...vid, crop: null })} className="rounded px-1 transition hover:bg-red-500/10 hover:text-[var(--danger)]">✕</button>
+                </div>
+              ) : (
+                <div className="text-[10px] text-[var(--text-faint)]">No crop — full frame.</div>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Export storyboard"
+                onClick={() =>
+                  void (async () => {
+                    setBusy(true);
+                    try {
+                      const out = await exportVideoStoryboard();
+                      setMsg(`Storyboard saved to ${out}`);
+                    } catch (e) {
+                      setMsg(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })()
+                }
+                className="w-fit rounded bg-(--fill-1) px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                Export storyboard
+              </button>
+            </div>
+            </div>
             <div className={groupClass("export")}>
+
             <div id="ed-vsettings" className="flex flex-col gap-2">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Export settings</div>
               <label className="block">
