@@ -37,6 +37,31 @@ export const DEFAULT_ADJUSTMENTS: ImageAdjustments = {
   invert: 0,
 };
 
+/** Vector overlays drawn on top of the image (all coordinates 0..1). */
+export interface ShapeOverlay {
+  type: "rect" | "ellipse" | "line" | "arrow";
+  /** #rrggbb */
+  color: string;
+  /** Stroke width as a fraction of image width (rect/ellipse may be filled). */
+  size: number;
+  filled?: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+/** Opaque redaction box: the region is pixelated (block size in px at the
+ *  source scale) so private content can be hidden safely. */
+export interface Redaction {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Mosaic block size in source pixels (default 14). */
+  block?: number;
+}
+
 /** All geometry is in fractions (0..1) of the rendered image so the agent
  *  does not need to know pixel sizes to target regions. */
 export interface CropRect {
@@ -87,6 +112,21 @@ export interface MediaEditorImageState {
   offset: { x: number; y: number };
   strokes: BrushStroke[];
   texts: TextOverlay[];
+  /** Exposure multiplier (1 = neutral). */
+  exposure: number;
+  /** Warmth -100..100 (negative = cooler/blue, positive = warmer/orange). */
+  temperature: number;
+  /** Tint -100..100 (negative = green, positive = magenta). */
+  tint: number;
+  /** Unsharp-mask amount 0..5 (0 = off). */
+  sharpen: number;
+  /** Border width as a fraction of the image width (0 = none). */
+  borderWidth: number;
+  borderColor: string;
+  /** Rounded-corner radius as a fraction of the shorter side (0 = square). */
+  cornerRadius: number;
+  shapes: ShapeOverlay[];
+  redactions: Redaction[];
 }
 
 export interface MediaEditorVideoState {
@@ -114,6 +154,33 @@ export interface MediaEditorVideoState {
   captionText: string;
   captionEnabled: boolean;
   hasAudio?: boolean;
+  /** Video fade-in/out seconds baked into the export (0 = none). */
+  fadeInSecs: number;
+  fadeOutSecs: number;
+  /** Reverse the trimmed range on export. */
+  reverse: boolean;
+  /** Export height cap in px (null = keep source resolution). */
+  exportHeight: number | null;
+  /** x264 quality: lower = better/larger (CRF, default 20). */
+  exportCrf: number;
+  /** Drop the audio track from exports. */
+  muteAudio: boolean;
+  /** Optional crop in 0..1 fractions of the source frame. */
+  crop: CropRect | null;
+  /** Spatial denoise (hqdn3d) on export. */
+  denoise: boolean;
+  /** Deinterlace (yadif) on export. */
+  deinterlace: boolean;
+  /** Deshake stabilization on export. */
+  stabilize: boolean;
+  /** Loudness-normalize the audio on export. */
+  normalizeAudio: boolean;
+  /** Extra gain in dB applied to the export audio (-20..20). */
+  audioVolumeDb: number;
+  /** How many times to repeat the trimmed range (1 = once). */
+  loopCount: number;
+  /** Append the reversed clip (forward + backward). */
+  boomerang: boolean;
 }
 
 export type MediaEditorState = MediaEditorImageState | MediaEditorVideoState;
@@ -132,6 +199,35 @@ export interface MediaEditorOps {
   reset?: boolean;
   undo?: boolean;
   vignette?: number;
+  exposure?: number;
+  temperature?: number;
+  tint?: number;
+  sharpen?: number;
+  borderWidth?: number;
+  borderColor?: string;
+  cornerRadius?: number;
+  addShape?: ShapeOverlay;
+  addRedaction?: Redaction;
+  deleteTextIndex?: number;
+  deleteShapeIndex?: number;
+  clearShapes?: boolean;
+  clearRedactions?: boolean;
+  fadeInSecs?: number;
+  fadeOutSecs?: number;
+  reverse?: boolean;
+  exportHeight?: number | null;
+  exportCrf?: number;
+  muteAudio?: boolean;
+  videoCrop?: CropRect | null;
+  denoise?: boolean;
+  deinterlace?: boolean;
+  stabilize?: boolean;
+  normalizeAudio?: boolean;
+  audioVolumeDb?: number;
+  loopCount?: number;
+  boomerang?: boolean;
+  /** Export a full-size storyboard (contact sheet) of the trimmed range. */
+  exportStoryboard?: boolean;
   trimStartSecs?: number;
   trimEndSecs?: number;
   seekSecs?: number;

@@ -1782,7 +1782,7 @@ async function invokeB(cmd, a) {
   if (cmd === 'mcp_stdio_send') return mcpSend(a)
   if (cmd === 'mcp_stdio_read') return mcpRead(a)
   if (cmd === 'mcp_stdio_stop') return mcpStop(a)
-  if (cmd === 'download_file') return dlFile(String(a.url || ''))
+  if (cmd === 'download_file') return dlFile(String(a.url || ''), a.headers)
   if (cmd === 'launch_downloaded') return launchDl(a)
   if (cmd.startsWith('computer_') || cmd.startsWith('virtual_')) {
     // Deliberately NO auto-open here: a background virtual desktop must not
@@ -1799,18 +1799,22 @@ async function invokeB(cmd, a) {
 
 
 /* --- updater download + ipc + lifecycle --- */
-function dlFile(url) {
+function dlFile(url, headers) {
   let parsed
   try { parsed = new URL(url) } catch { throw new Error('Invalid download URL: ' + url) }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('Unsupported URL scheme')
-  const fetch1 = (target, depth) => {
+  const extra = headers && typeof headers === 'object' ? headers : {}
+  const fetch1 = (target, depth, extraHeaders) => {
     if (depth > 5) throw new Error('Too many redirects')
     const lib = target.protocol === 'https:' ? require('node:https') : require('node:http')
     return new Promise((resolveP, reject) => {
-      const req = lib.get(target.href, { headers: { 'User-Agent': 'Neo-Updater' } }, (res) => {
+      const req = lib.get(target.href, { headers: { 'User-Agent': 'Neo-Updater', ...(extraHeaders || {}) } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           req.destroy()
-          fetch1(new URL(res.headers.location, target.href), depth + 1).then(resolveP, reject)
+          // Auth headers only follow redirects on the same host (never leak a
+          // key to a CDN or third-party origin the redirect points at).
+          const next = new URL(res.headers.location, target.href)
+          fetch1(next, depth + 1, next.host === target.host ? extraHeaders : {}).then(resolveP, reject)
           return
         }
         if (res.statusCode < 200 || res.statusCode >= 300) { reject(new Error('Download server returned ' + res.statusCode)); return }
@@ -1821,7 +1825,7 @@ function dlFile(url) {
       req.on('error', () => reject(new Error('Download failed: connection error')))
     })
   }
-  return fetch1(parsed, 0)
+  return fetch1(parsed, 0, extra)
 }
 function launchDl(a) {
   const t = String(a.path || '')

@@ -87,6 +87,8 @@ export type ToolName =
   | "media_editor_open"
   | "media_editor_snapshot"
   | "media_editor_apply"
+  | "media_ai_edit"
+  | "media_generate"
   | "desktop_show_viewer"
   | "ask_user";
 
@@ -241,6 +243,8 @@ const TOOL_NAME_SET = new Set<string>([
   "media_editor_open",
   "media_editor_snapshot",
   "media_editor_apply",
+  "media_ai_edit",
+  "media_generate",
   "desktop_show_viewer",
 ]);
 
@@ -865,6 +869,25 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         sepia: { type: "number", description: "Flat shortcut for adjustments.sepia (0-100)." },
         invert: { type: "number", description: "Flat shortcut for adjustments.invert (0-100)." },
         vignette: { type: "number", description: "Image vignette 0-100 (edge darkening)." },
+        exposure: { type: "number", description: "Image exposure in stops (-3..3, 0 neutral)." },
+        temperature: { type: "number", description: "Image white balance -100..100 (positive warmer/orange, negative cooler/blue)." },
+        tint: { type: "number", description: "Image tint -100..100 (positive magenta, negative green)." },
+        sharpen: { type: "number", description: "Unsharp-mask amount 0..5 (0 = off)." },
+        border_width: { type: "number", description: "Border width as a fraction of image width 0..0.25." },
+        border_color: { type: "string", description: "Border color #rrggbb." },
+        corner_radius: { type: "number", description: "Rounded corner radius 0..0.5 (fraction of the shorter side)." },
+        add_shape: { type: "object", description: "{type: rect|ellipse|line|arrow, color, size (fraction of width), filled?, x1,y1,x2,y2 (0..1)}." },
+        add_redaction: { type: "object", description: "{x,y,width,height (0..1), block? (mosaic px)} — irreversible-looking pixelation for hiding content." },
+        delete_text_index: { type: "integer", description: "Remove the text overlay at this index (0-based)." },
+        delete_shape_index: { type: "integer", description: "Remove the shape at this index." },
+        clear_shapes: { type: "boolean" },
+        clear_redactions: { type: "boolean" },
+        fade_in_secs: { type: "number", description: "Video: fade-in seconds on export." },
+        fade_out_secs: { type: "number", description: "Video: fade-out seconds on export." },
+        reverse: { type: "boolean", description: "Video: reverse the trimmed range on export." },
+        export_height: { type: "integer", description: "Video: export height cap in px (null = source)." },
+        export_crf: { type: "integer", description: "Video: x264 CRF quality 0..51 (lower = better, default 20)." },
+        mute_audio: { type: "boolean", description: "Video: drop audio from exports." },
         loop: { type: "boolean", description: "Video: loop playback on/off." },
         volume: { type: "number", description: "Video: volume 0..1." },
         offset: { type: "object", description: "View pan offset in px {x, y} (where the media sits in its stage; dragging in the UI updates this). Double-clicking the media re-centers." },
@@ -889,6 +912,33 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         export_file: { type: "boolean", description: "Also write the edited result to a new file next to the source." },
       },
       required: [],
+    },
+  },
+  media_ai_edit: {
+    description:
+      "Generative edit of the image open in the Media Editor using a cloud image model (background removal, object erase, inpainting, upscale, restyle…). The result is saved as a NEW file and opened in the editor; the original is untouched. Needs the user to have selected a Google (Gemini image), OpenRouter or OpenAI model with an API key. Costs money per call, so only use it when the user asked for something the local tools cannot do.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "What to change, e.g. 'remove the background', 'erase the person on the left', 'upscale 2x and sharpen'." },
+        model: { type: "string", description: "Optional image model override (e.g. gemini-2.5-flash-image)." },
+      },
+      required: ["prompt"],
+    },
+  },
+  media_generate: {
+    description:
+      "Generate an image or video from a text prompt using whichever backend is connected: OpenAI image models (gpt-image-1) or Sora for video, Google Gemini image models, OpenRouter image-output models, or Higgsfield (Kling video / Soul image). The result is saved and opened in the Media Editor for further editing. Costs money per generation, so only use it when the user explicitly asked to create media.",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["image", "video"], description: "What to generate." },
+        prompt: { type: "string", description: "Description of the image/video." },
+        model: { type: "string", description: "Optional model override (e.g. gpt-image-1, gemini-2.5-flash-image, kling-pro-i2v, sora-2)." },
+        image_url: { type: "string", description: "Video only: public http(s) image URL to animate (image-to-video)." },
+        duration: { type: "integer", description: "Video only: desired length in seconds (4-10 depending on backend)." },
+      },
+      required: ["kind", "prompt"],
     },
   },
   desktop_show_viewer: {
@@ -1369,6 +1419,18 @@ export interface EditorContext {
   /** Show the agent's clarifying question and resolve with the user's answer
    *  (or `null` if they skipped it). */
   askUser?: (question: QnaQuestion) => Promise<QnaAnswer | null>;
+  /** Generative image edit of whatever is open in the Media Editor (needs a
+   *  cloud image model). Returns the saved file path. */
+  aiEditImage?: (prompt: string, model?: string) => Promise<string>;
+  /** Generate an image/video with whichever backend is connected; saves the
+   *  result and opens it in the Media Editor. */
+  generateMedia?: (args: {
+    kind: "image" | "video";
+    prompt: string;
+    model?: string;
+    imageUrl?: string;
+    duration?: number;
+  }) => Promise<{ path?: string; dataUrl?: string; note?: string }>;
 }
 
 /**
@@ -1640,8 +1702,8 @@ async function executeToolUncached(
   });
   const summarizeMediaState = (s: MediaEditorState): string =>
     s.kind === "image"
-      ? `Image ${s.width}x${s.height}, adjustments=${JSON.stringify(s.adjustments)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, crop=${s.crop ? JSON.stringify(s.crop) : "none"}, resizeWidth=${s.resizeWidth ?? "source"}, offset=${JSON.stringify(s.offset)}, brushStrokes=${s.strokes.length}, texts=${s.texts.length}`
-      : `Video ${s.width ?? "?"}x${s.height ?? "?"} duration=${s.durationSecs.toFixed(2)}s, trim=${s.trimStartSecs.toFixed(2)}s..${s.trimEndSecs.toFixed(2)}s, playhead=${s.currentSecs.toFixed(2)}s, offset=${JSON.stringify(s.offset)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, exportSpeed=${s.exportSpeed}, caption=${s.captionEnabled ? JSON.stringify(s.captionText) : "off"}`;
+      ? `Image ${s.width}x${s.height}, adjustments=${JSON.stringify(s.adjustments)}, exposure=${s.exposure}, temperature=${s.temperature}, tint=${s.tint}, sharpen=${s.sharpen}, vignette=${s.vignette}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, crop=${s.crop ? JSON.stringify(s.crop) : "none"}, resizeWidth=${s.resizeWidth ?? "source"}, border=${s.borderWidth} ${s.borderColor}, cornerRadius=${s.cornerRadius}, offset=${JSON.stringify(s.offset)}, brushStrokes=${s.strokes.length}, texts=${s.texts.length}, shapes=${(s.shapes ?? []).length}, redactions=${(s.redactions ?? []).length}`
+      : `Video ${s.width ?? "?"}x${s.height ?? "?"} duration=${s.durationSecs.toFixed(2)}s, trim=${s.trimStartSecs.toFixed(2)}s..${s.trimEndSecs.toFixed(2)}s, playhead=${s.currentSecs.toFixed(2)}s, offset=${JSON.stringify(s.offset)}, rotation=${s.rotation}, flipH=${s.flipH}, flipV=${s.flipV}, exportSpeed=${s.exportSpeed}, exportHeight=${s.exportHeight ?? "source"}, crf=${s.exportCrf}, fades=${s.fadeInSecs}/${s.fadeOutSecs}s, reverse=${s.reverse}, mute=${s.muteAudio}, caption=${s.captionEnabled ? JSON.stringify(s.captionText) : "off"}`;
 
   if (name === "open_browser_preview") {
     const url = typeof args.url === "string" ? args.url.trim() : "";
@@ -2688,6 +2750,53 @@ async function executeToolUncached(
         if (num(args.trim_end_secs) !== undefined) ops.trimEndSecs = num(args.trim_end_secs);
         if (num(args.seek_secs) !== undefined) ops.seekSecs = num(args.seek_secs);
         if (num(args.vignette) !== undefined) ops.vignette = num(args.vignette);
+        for (const [argName, opName] of [
+          ["exposure", "exposure"],
+          ["temperature", "temperature"],
+          ["tint", "tint"],
+          ["sharpen", "sharpen"],
+          ["border_width", "borderWidth"],
+          ["corner_radius", "cornerRadius"],
+          ["fade_in_secs", "fadeInSecs"],
+          ["fade_out_secs", "fadeOutSecs"],
+          ["export_crf", "exportCrf"],
+        ] as const) {
+          const v = num(args[argName]);
+          if (v !== undefined) ops[opName] = v;
+        }
+        if (typeof args.border_color === "string") ops.borderColor = args.border_color;
+        if (args.export_height === null) ops.exportHeight = null;
+        else if (num(args.export_height) !== undefined) ops.exportHeight = num(args.export_height);
+        if (typeof args.reverse === "boolean") ops.reverse = args.reverse;
+        if (typeof args.mute_audio === "boolean") ops.muteAudio = args.mute_audio;
+        if (args.clear_shapes === true) ops.clearShapes = true;
+        if (args.clear_redactions === true) ops.clearRedactions = true;
+        if (num(args.delete_text_index) !== undefined) ops.deleteTextIndex = Math.round(num(args.delete_text_index) as number);
+        if (num(args.delete_shape_index) !== undefined) ops.deleteShapeIndex = Math.round(num(args.delete_shape_index) as number);
+        if (args.add_shape && typeof args.add_shape === "object") {
+          const s = args.add_shape as Record<string, unknown>;
+          const type = s.type === "rect" || s.type === "ellipse" || s.type === "line" || s.type === "arrow" ? s.type : "rect";
+          ops.addShape = {
+            type,
+            color: typeof s.color === "string" ? s.color : "#ff3b30",
+            size: num(s.size) ?? 0.006,
+            filled: s.filled === true,
+            x1: num(s.x1) ?? 0.3,
+            y1: num(s.y1) ?? 0.3,
+            x2: num(s.x2) ?? 0.7,
+            y2: num(s.y2) ?? 0.7,
+          };
+        }
+        if (args.add_redaction && typeof args.add_redaction === "object") {
+          const r = args.add_redaction as Record<string, unknown>;
+          ops.addRedaction = {
+            x: num(r.x) ?? 0.35,
+            y: num(r.y) ?? 0.35,
+            width: num(r.width) ?? 0.3,
+            height: num(r.height) ?? 0.3,
+            block: num(r.block) ?? 14,
+          };
+        }
         if (typeof args.loop === "boolean") ops.loop = args.loop;
         if (num(args.volume) !== undefined) ops.volume = num(args.volume);
         if (args.offset && typeof args.offset === "object") {
@@ -2713,6 +2822,52 @@ async function executeToolUncached(
           };
         } catch (e) {
           return { ok: false, output: `Media editor apply failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_ai_edit": {
+        if (!editor?.aiEditImage) {
+          return { ok: false, output: "AI media editing is unavailable in this environment." };
+        }
+        const prompt = String(args.prompt ?? "").trim();
+        if (!prompt) return { ok: false, output: "A prompt describing the edit is required." };
+        try {
+          const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined;
+          const saved = await editor.aiEditImage(prompt, model);
+          return {
+            ok: true,
+            output: `AI edit done. Saved to: ${saved}\nIt is now open in the Media Editor — use media_editor_snapshot to inspect the result, then media_editor_apply for further local tweaks.`,
+            data: { aiEdit: { path: saved, prompt } },
+          };
+        } catch (e) {
+          return { ok: false, output: `AI edit failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "media_generate": {
+        if (!editor?.generateMedia) {
+          return { ok: false, output: "Media generation is unavailable in this environment." };
+        }
+        const kind = args.kind === "video" ? "video" : "image";
+        const prompt = String(args.prompt ?? "").trim();
+        if (!prompt) return { ok: false, output: "A prompt is required." };
+        try {
+          const result = await editor.generateMedia({
+            kind,
+            prompt,
+            model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
+            imageUrl: typeof args.image_url === "string" && args.image_url.trim() ? args.image_url.trim() : undefined,
+            duration: typeof args.duration === "number" ? args.duration : undefined,
+          });
+          const lines = [result.note ?? `${kind === "image" ? "Image" : "Video"} generated.`];
+          if (result.path) lines.push(`Saved to: ${result.path}`);
+          lines.push("It is open in the Media Editor now; use media_editor_snapshot/apply to continue editing it.");
+          return {
+            ok: true,
+            output: lines.join("\n"),
+            data: { generated: { kind, path: result.path } },
+            images: result.dataUrl && !noVision ? [result.dataUrl] : undefined,
+          };
+        } catch (e) {
+          return { ok: false, output: `Generation failed: ${e instanceof Error ? e.message : String(e)}` };
         }
       }
       case "desktop_show_viewer": {
@@ -3551,6 +3706,8 @@ export const TOOL_LABELS: Record<ToolName, string> = {
   media_editor_open: "Open in media editor",
   media_editor_snapshot: "Media editor snapshot",
   media_editor_apply: "Edit in media editor",
+  media_ai_edit: "AI edit image",
+  media_generate: "Generate media",
   desktop_show_viewer: "Show desktop viewer",
 };
 
@@ -3612,6 +3769,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   media_editor_open: 'media_editor_open(path) — open an image/video in Struct\'s Media Editor (the tab the user edits in by hand) and return its state + a snapshot image.',
   media_editor_snapshot: 'media_editor_snapshot() — see what is open in the Media Editor, including edits the user already made: full state JSON + rendered snapshot image. Call before editing and after every apply to verify.',
   media_editor_apply: 'media_editor_apply(adjustments?/brightness?/contrast?/saturation?/blur?/grayscale?, rotation?, flip_h?, flip_v?, crop?, resize_width?, add_text?, add_stroke?, clear_strokes?, clear_texts?, reset?, undo?, trim_start_secs?, trim_end_secs?, seek_secs?, export_file?) — edit the open media in the editor; returns the new state with a fresh snapshot to verify. Coordinates are 0..1 fractions. export_file writes a NEW .edited/.trimmed file, never overwriting the source.',
+  media_ai_edit: 'media_ai_edit(prompt, model?) — generative edit of the image open in the Media Editor (background removal, object erase, upscale, restyle) via a cloud image model; saves a NEW file and opens it, original untouched. Costs money; only when the user asked for something local tools cannot do.',
+  media_generate: 'media_generate(kind, prompt, model?, image_url?, duration?) — generate an image or video with whichever backend is connected (OpenAI image/Sora, Google Gemini image, OpenRouter image models, or Higgsfield); saves it and opens it in the Media Editor. Costs money; only when the user asked to create media.',
   desktop_show_viewer: 'desktop_show_viewer(display?) — open/focus the live virtual-desktop viewer window so the user can watch. The viewer never opens automatically; call this when the user wants to watch GUI work or you are about to drive apps for them.',
 };
 
@@ -3665,7 +3824,9 @@ Computer-use loop (follow strictly — clicking coordinates guessed from a downs
 5. If the effect was wrong, do NOT repeat the same click. Re-read the fresh screenshot, work out where the pointer actually was versus the target, and correct by that offset.
 If a screenshot result says the image was omitted, this model is text-only and effectively blind: computer_move/computer_click/computer_scroll will REFUSE guessed coordinates. Never invent coordinates such as (0,0) or (1,1). Instead close/focus windows with computer_key (alt+F4 closes the focused window, alt+Tab switches, super opens the launcher), launch with computer_open_app, or use run_command window tools: \`wmctrl -l\` lists windows, \`xdotool search --name "<title>" windowclose\` closes a window by title. If a task truly needs visual pointing, tell the user a vision model is required for it.
 Prefer keyboard/app interfaces over pixel-hunting whenever possible (e.g. alt+F4 to close the focused window, clicking a taskbar/dock icon is a last resort, an app's CLI/API beats the mouse entirely). Use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval. The live virtual-desktop viewer window does NOT open automatically when a virtual desktop is created: call \`desktop_show_viewer\` only when the user asked to watch, or you are about to do visible GUI work for them and they plausibly want to follow along.
-Media generation (Higgsfield — only when connected in Settings → PlugIns → Higgsfield with a funded API balance; generations cost real money and ask approval):
+Media generation (costs real money; ask approval):
+- \`media_generate(kind, prompt, model?, image_url?, duration?)\` — the unified generator: uses whichever backend is connected — OpenAI image models or Sora for video, Google Gemini image models, OpenRouter image-output models, or Higgsfield (Soul image / Kling video). It saves the result and opens it in the Media Editor for further editing. Prefer this over the Higgsfield-specific tools unless the user asked for Higgsfield models specifically.
+Higgsfield-specific (only when connected in Settings → PlugIns → Higgsfield with a funded API balance):
 - \`higgsfield_generate_image(prompt, aspect_ratio?, resolution?, num_images?)\` — Soul text-to-image; saves into <workspace>/generated/ and shows you the image.
 - \`higgsfield_generate_video(prompt, image_url?, model?, duration?)\` — Kling text-to-video by default; pass a public image_url for image-to-video (animate a still). Saves the .mp4 into <workspace>/generated/. These run async: if the result says still-running, poll later with \`higgsfield_job_status(request_id)\` — do not resubmit the same generation. Finished generations auto-open in the Media Editor so you and the user can keep editing the result there (media_editor_snapshot/apply).
 Media editing (local files, ffmpeg — no account needed):

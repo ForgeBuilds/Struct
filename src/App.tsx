@@ -61,8 +61,16 @@ import BrowserPreview from "./components/BrowserPreview";
 import MediaEditor from "./components/MediaEditor";
 import {
   getMediaEditorApi,
+  requestOpenMediaEditor,
   subscribeMediaEditorOpen,
 } from "./mediaEditorState";
+import { aiEditImage, generateImageAny, generateVideoAny } from "./aiMedia";
+import {
+  contextLimitLabel,
+  quickContextLimit,
+  resolveContextLimit,
+  type ContextLimitInfo,
+} from "./contextLimits";
 import { normalizeBrowserPreviewUrl, type BrowserPreviewTab } from "./browserPreview";
 import {
   buildAttachmentContext,
@@ -275,32 +283,6 @@ const APP_VERSION = isNativeRuntime()
   : Promise.resolve("0.0.0");
 
 /** Known context-window sizes by model-family substring (first match wins). */
-const CONTEXT_LIMITS: Array<[string, number]> = [
-  ["gpt-4o", 128000],
-  ["gpt-4.1", 1000000],
-  ["gpt-4-turbo", 128000],
-  ["gpt-5", 400000],
-  ["o1", 200000],
-  ["o3", 200000],
-  ["o4", 200000],
-  ["claude", 200000],
-  ["gemini-2.5-pro", 1048576],
-  ["gemini-2.5-flash", 1048576],
-  ["gemini-2.0", 1048576],
-  ["gemini-1.5", 1048576],
-  ["gemini", 1048576], // all current Gemini models are 1M+; only gemini-1.0 was 32k
-  ["deepseek", 65536],
-  ["qwen3", 131072],
-  ["qwen", 32768],
-  ["mistral", 32768],
-  ["grok", 131072],
-  ["llama-4", 1000000],
-  ["llama", 131072], // Llama 3.x is 128k
-  ["kimi", 262144],
-  ["glm", 131072],
-  ["minimax", 1048576],
-];
-
 /** Small icon used on the welcome-screen action cards. */
 // function CardIcon({ name }: { name: string }) {
 //   const cls = "shrink-0 opacity-60";
@@ -317,24 +299,11 @@ const CONTEXT_LIMITS: Array<[string, number]> = [
 //   }
 // }
 
-function contextLimitFor(
-  model: string,
-  provider?: ProviderId,
-  localContextTokens?: number,
-): number {
-  // Local runtimes use whatever context we actually request from them
-  // (num_ctx / --ctx-size), so the badge should show that, not a guess.
-  if (provider === "ollama" || provider === "llamacpp") {
-    return localContextTokens && localContextTokens > 0 ? localContextTokens : 4096;
-  }
-  const m = model.toLowerCase();
-  for (const [key, limit] of CONTEXT_LIMITS) {
-    if (m.includes(key)) return limit;
-  }
-  return 128000;
-}
-
 function formatTokens(n: number): string {
+  // Context sizes are powers of two in practice: show 32768 as "32k" and
+  // 131072 as "128k" (binary), falling back to decimal for odd values.
+  if (n >= 1_048_576 && n % 1_048_576 === 0) return `${n / 1_048_576}M`;
+  if (n >= 1024 && n % 1024 === 0) return `${n / 1024}k`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 }
@@ -605,6 +574,56 @@ export default function App() {
   const [mainView, setMainView] = useState<"chat" | "browser" | "media">("chat");
   const [browserTabs, setBrowserTabs] = useState<BrowserPreviewTab[]>([]);
   const [activeBrowserTabId, setActiveBrowserTabId] = useState<string | null>(null);
+  /** Generative edit of the open editor image: snapshot → cloud model →
+   *  save as a NEW file → reopen it in the editor. Shared by the editor's
+   *  AI panel and the agent's media_ai_edit tool. */
+  const aiEditOpenMedia = useCallback(
+    async (prompt: string, model?: string): Promise<string> => {
+      const api = getMediaEditorApi();
+      const cur = api?.getState();
+      if (!api || !cur) throw new Error("Open an image in the Media Editor first.");
+      if (cur.kind !== "image") throw new Error("AI edits work on images, not videos.");
+      const snap = await api.snapshotDataUrl();
+      if (!snap) throw new Error("Could not read the current canvas.");
+      const result = await aiEditImage(settings, snap, prompt, model);
+      const target = cur.path.replace(/\.[^.]+$/, `.ai-${Date.now()}.png`);
+      await invoke("fs_write_file_base64", { path: target, dataUrl: result.dataUrl });
+      requestOpenMediaEditor(target);
+      return target;
+    },
+    [settings],
+  );
+  /** Generate media with whichever backend is connected, save it, and open it
+   *  in the Media Editor. Shared by the editor's AI panel and the agent's
+   *  media_generate tool. */
+  const generateOpenMedia = useCallback(
+    async (args: {
+      kind: "image" | "video";
+      prompt: string;
+      model?: string;
+      imageUrl?: string;
+      duration?: number;
+    }): Promise<{ path?: string; dataUrl?: string; note?: string }> => {
+      if (args.kind === "image") {
+        const r = await generateImageAny(settings, args.prompt, args.model);
+        const rawDir = workspaceRoot || (await invoke<string>("home_dir").catch(() => ""));
+        const dir = typeof rawDir === "string" && rawDir ? rawDir : ".";
+        const sep = dir.includes("\\") ? "\\" : "/";
+        const target = `${dir}${sep}generated${sep}gen-${Date.now()}.png`;
+        await invoke("fs_write_file_base64", { path: target, dataUrl: r.dataUrl });
+        requestOpenMediaEditor(target);
+        return { path: target, dataUrl: r.dataUrl, note: `Image generated with ${r.model}.` };
+      }
+      const r = await generateVideoAny(settings, args.prompt, {
+        model: args.model,
+        imageUrl: args.imageUrl,
+        duration: args.duration,
+      });
+      requestOpenMediaEditor(r.path);
+      return { path: r.path, note: `Video generated with ${r.model}.` };
+    },
+    [settings, workspaceRoot],
+  );
   const openBrowserPreview = useCallback((input: string) => {
     const url = normalizeBrowserPreviewUrl(input);
     const id = crypto.randomUUID();
@@ -637,6 +656,101 @@ export default function App() {
     [],
   );
   const [dismissedReplyIdx, setDismissedReplyIdx] = useState<number | null>(null);
+  // Agent-reply overlay geometry: null = anchored default above the dock.
+  // Draggable by its header, resizable from the corner grip, persisted.
+  const [replyBox, setReplyBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem("struct.replyOverlay");
+      if (raw) {
+        const p = JSON.parse(raw) as { left?: unknown; top?: unknown; width?: unknown; height?: unknown };
+        if (
+          typeof p.left === "number" &&
+          typeof p.top === "number" &&
+          typeof p.width === "number" &&
+          typeof p.height === "number"
+        ) {
+          return { left: p.left, top: p.top, width: p.width, height: p.height };
+        }
+      }
+    } catch {
+      /* storage unavailable: default anchor */
+    }
+    return null;
+  });
+  useEffect(() => {
+    try {
+      if (replyBox) localStorage.setItem("struct.replyOverlay", JSON.stringify(replyBox));
+      else localStorage.removeItem("struct.replyOverlay");
+    } catch {
+      /* storage unavailable */
+    }
+  }, [replyBox]);
+  const replyPanelRef = useRef<HTMLDivElement | null>(null);
+  const replyHostRef = useRef<HTMLDivElement | null>(null);
+  const replyDragRef = useRef<{
+    kind: "move" | "resize";
+    startX: number;
+    startY: number;
+    left: number;
+    top: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const startReplyDrag =
+    (kind: "move" | "resize") =>
+    (e: React.PointerEvent) => {
+      if (kind === "move" && (e.target as HTMLElement).closest("button")) return;
+      const panel = replyPanelRef.current;
+      const host = replyHostRef.current;
+      if (!panel || !host) return;
+      const pr = panel.getBoundingClientRect();
+      const hr = host.getBoundingClientRect();
+      replyDragRef.current = {
+        kind,
+        startX: e.clientX,
+        startY: e.clientY,
+        left: pr.left - hr.left,
+        top: pr.top - hr.top,
+        w: pr.width,
+        h: pr.height,
+      };
+      try {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic pointer: bubbling still tracks */
+      }
+    };
+  const moveReplyDrag = (e: React.PointerEvent) => {
+    const d = replyDragRef.current;
+    const host = replyHostRef.current;
+    if (!d || !host) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (d.kind === "move") {
+      setReplyBox({
+        left: Math.max(-60, Math.min(d.left + dx, Math.max(0, host.clientWidth - 120))),
+        top: Math.max(-host.clientHeight, Math.min(d.top + dy, Math.max(0, host.clientHeight - 40))),
+        width: d.w,
+        height: d.h,
+      });
+    } else {
+      setReplyBox({
+        left: d.left,
+        top: d.top,
+        width: Math.max(260, Math.min(d.w + dx, 760)),
+        height: Math.max(110, Math.min(d.h + dy, 520)),
+      });
+    }
+  };
+  const endReplyDrag = () => {
+    replyDragRef.current = null;
+  };
+  const resetReplyBox = () => setReplyBox(null);
 
   // --- UI settings (Settings tab) ---
   const [uiSettings, setUiSettings] = useState<UiSettings>(DEFAULT_UI_SETTINGS);
@@ -655,11 +769,30 @@ export default function App() {
   // `messages`, this number follows it when you switch AI models mid-chat; each
   // new turn just refreshes the reading. Until the first reading lands we fall
   // back to a char/4 estimate (shown with a leading `~`).
-  const ctxLimit = contextLimitFor(
-    settings.model,
-    settings.provider,
-    settings.localContextTokens,
+  // Real context window when the provider reports one (Ollama /api/show,
+  // OpenRouter /models, …), cached; the heuristic is only a labelled
+  // fallback. The quick (sync) value renders immediately; the fetched value
+  // replaces it once resolved, keyed so a model switch never shows a stale
+  // limit from the previous model.
+  const limitKey = `${settings.provider}|${settings.baseUrl}|${settings.model}|${settings.localContextTokens ?? ""}|${settings.apiKey ? "k" : ""}`;
+  const limitSettings = useMemo(
+    () => settings,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [limitKey],
   );
+  const quickLimit = useMemo(() => quickContextLimit(limitSettings), [limitSettings]);
+  const [resolvedLimit, setResolvedLimit] = useState<{ key: string; info: ContextLimitInfo } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void resolveContextLimit(limitSettings).then((info) => {
+      if (!cancelled) setResolvedLimit({ key: limitKey, info });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [limitSettings, limitKey]);
+  const ctxLimitInfo = resolvedLimit && resolvedLimit.key === limitKey ? resolvedLimit.info : quickLimit;
+  const ctxLimit = ctxLimitInfo.limit;
   const estTokens = (() => {
     let chars = settings.systemPrompt.length + 800; // headroom for agent prompt
     for (const m of messages) chars += m.content.length;
@@ -2654,6 +2787,8 @@ MCP call rules:
               editorTabsRef.current.find((t) => t.path === p)?.content ?? null,
             openBrowserPreview: async (url: string) => openBrowserPreview(url),
             askUser,
+            aiEditImage: aiEditOpenMedia,
+            generateMedia: generateOpenMedia,
           };
           // `spawn_agents` runs independent child agents. The spawn call itself
           // went through the normal approval flow (or auto-approve), so the
@@ -3369,14 +3504,15 @@ const handleAnimationComplete = () => {
                   <span className="text-[10.5px] font-medium text-[var(--text-muted)]">Context</span>
                   <span
                     className="tabular-nums text-[10px] text-[var(--text-secondary)]"
-                    title={
+                    title={`${
                       ctxIsReal
-                        ? "Exact prompt tokens the provider reported for this conversation, vs. the model's context window"
-                        : "Estimated from message length — the exact count appears here once the provider reports usage for this chat"
-                    }
+                        ? "Exact prompt tokens the provider reported for this conversation"
+                        : "Prompt tokens estimated from message length"
+                    } vs. ${contextLimitLabel(ctxLimitInfo).replace(/^Context window:\s*/, "context window: ")}`}
                   >
                     {ctxIsReal ? "" : "~"}
-                    {formatTokens(ctxTokens)} / {formatTokens(ctxLimit)}
+                    {formatTokens(ctxTokens)} / {ctxLimitInfo.source === "estimate" ? "≈" : ""}
+                    {formatTokens(ctxLimit)}
                   </span>
                   <div className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-(--fill-2)">
                     <div
@@ -3396,7 +3532,11 @@ const handleAnimationComplete = () => {
                 in-progress edit — doc, adjustments, strokes, trim, pan,
                 undo history — survives a trip to Chat and back. */}
             <div className={mainView === "media" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-              <MediaEditor visible={mainView === "media"} />
+              <MediaEditor
+              visible={mainView === "media"}
+              onAiEdit={(prompt) => aiEditOpenMedia(prompt)}
+              onAiGenerate={(kind, prompt) => generateOpenMedia({ kind, prompt }).then((r) => r.path ?? "")}
+            />
             </div>
             <BrowserPreview
               visible={mainView === "browser"}
@@ -3672,7 +3812,7 @@ const handleAnimationComplete = () => {
                 media-aware placeholder). Hidden only in Browser view. */}
             {mainView !== "browser" && (
             <div className="relative z-20 shrink-0 px-5 pb-3 pt-2">
-              <div className="relative mx-auto w-full max-w-3xl">
+              <div ref={replyHostRef} className="relative mx-auto w-full max-w-3xl">
                       {/* Agent reply peek while in the Media editor: latest
                           assistant message + recent tool activity, floating
                           above the dock so the canvas stays unobstructed.
@@ -3686,20 +3826,55 @@ const handleAnimationComplete = () => {
                               break;
                             }
                           }
+                          let lastUserIdx = -1;
+                          for (let i = messages.length - 1; i >= 0; i--) {
+                            if (messages[i].role === "user") {
+                              lastUserIdx = i;
+                              break;
+                            }
+                          }
                           const lastText = lastIdx >= 0 ? (messages[lastIdx].content || "").trim() : "";
-                          if ((!isLoading && !lastText) || dismissedReplyIdx === lastIdx) return null;
+                          // A newer user message than the last reply: the answer
+                          // is still pending. Showing the OLD reply here reads as
+                          // if the model answered your new question as you, so
+                          // show a waiting state instead.
+                          const pending =
+                            isLoading &&
+                            (lastUserIdx > lastIdx ||
+                              (lastIdx === messages.length - 1 && !lastText));
+                          if ((!isLoading && !lastText && !pending) || dismissedReplyIdx === lastIdx) return null;
+                          const lastQuestion =
+                            lastUserIdx >= 0 ? (messages[lastUserIdx].content || "").trim() : "";
                           const acts = activities.filter((a) => a.messageIndex === lastIdx).slice(-3);
                           return (
                             <div
+                              ref={replyPanelRef}
                               aria-label="Agent reply"
-                              className="absolute bottom-full left-0 z-30 mb-2 w-[min(430px,92%)] rounded-xl border border-(--border-strong) bg-(--bg-elevated)/90 p-3 shadow-2xl backdrop-blur"
+                              style={
+                                replyBox
+                                  ? {
+                                      left: replyBox.left,
+                                      top: replyBox.top,
+                                      width: replyBox.width,
+                                      height: replyBox.height,
+                                    }
+                                  : undefined
+                              }
+                              onPointerMove={moveReplyDrag}
+                              onPointerUp={endReplyDrag}
+                              className={`absolute z-30 rounded-xl border border-(--border-strong) bg-(--bg-elevated)/90 p-3 shadow-2xl backdrop-blur ${replyBox ? "flex flex-col" : "bottom-full left-0 mb-2 w-[min(430px,92%)]"}`}
                             >
-                              <div className="mb-1.5 flex items-center gap-1.5">
+                              <div
+                                className="mb-1.5 flex cursor-grab touch-none select-none items-center gap-1.5 active:cursor-grabbing"
+                                onPointerDown={startReplyDrag("move")}
+                                onDoubleClick={resetReplyBox}
+                                title="Drag to move · double-click to reset position"
+                              >
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${isLoading ? "animate-pulse bg-emerald-400" : "bg-emerald-500/70"}`}
                                 />
                                 <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                                  {isLoading ? "Agent working" : "Agent reply"}
+                                  {pending ? "Waiting for agent" : isLoading ? "Agent working" : "Agent reply"}
                                 </span>
                                 <button
                                   type="button"
@@ -3718,6 +3893,11 @@ const handleAnimationComplete = () => {
                                   ✕
                                 </button>
                               </div>
+                              {lastQuestion && (
+                                <div className="mb-1.5 truncate text-[10.5px] italic text-[var(--text-faint)]" title={lastQuestion}>
+                                  You: {lastQuestion.slice(0, 160)}
+                                </div>
+                              )}
                               {acts.length > 0 && (
                                 <div className="mb-1.5 flex flex-col gap-0.5">
                                   {acts.map((a) => (
@@ -3739,8 +3919,21 @@ const handleAnimationComplete = () => {
                                   ))}
                                 </div>
                               )}
-                              <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-secondary)]">
-                                {lastText || "Working…"}
+                              <div
+                                className={`${replyBox ? "min-h-0 flex-1 overflow-y-auto" : "max-h-40 overflow-y-auto"} break-words text-[11.5px] leading-5 text-[var(--text-secondary)]`}
+                              >
+                                {pending ? <span className="agent-shimmer-text">Waiting for the agent…</span> : lastText ? <Markdown content={lastText} /> : "Working…"}
+                              </div>
+                              <div
+                                aria-label="Resize reply panel"
+                                title="Drag to resize (double-click header resets)"
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  startReplyDrag("resize")(e);
+                                }}
+                                className="absolute -bottom-1 -right-1 h-5 w-5 cursor-nwse-resize touch-none"
+                              >
+                                <span className="absolute bottom-1 right-1 h-2.5 w-2.5 border-b-2 border-r-2 border-white/40" />
                               </div>
                             </div>
                           );
