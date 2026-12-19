@@ -116,7 +116,10 @@ export function makeServerId(): string {
 
 /** A config file found on this machine, as reported by the Rust side. */
 export interface McpConfigHit {
-  app: string;
+  /** Friendly app label, as older backends returned it. */
+  app?: string;
+  /** Source id from the native scanner (e.g. "Claude Desktop"). */
+  source?: string;
   path: string;
 }
 
@@ -291,9 +294,54 @@ export async function discoverMcpServers(
     return [];
   }
   const groups = await Promise.all(
-    hits.map((h) => parseMcpConfigFile(h.app, h.path).catch(() => []))
+    hits.map((h) =>
+      parseMcpConfigFile(h.app ?? h.source ?? "Unknown", h.path).catch(() => [])
+    )
   );
   return groups.flat();
+}
+
+/** Result of scanning the computer itself (no config files involved). */
+export interface MachineAppInfo {
+  id: string;
+  name: string;
+  installed: boolean;
+}
+
+export interface MachineRuntimeInfo {
+  id: string;
+  name: string;
+  path: string;
+}
+
+/** A running local MCP HTTP server found by probing a listening port. */
+export interface MachineMcpServer {
+  /** Full endpoint, e.g. http://127.0.0.1:8000/mcp */
+  url: string;
+  port: number;
+  pid: number | null;
+  /** Redacted command line of the owning process. */
+  command: string;
+  /** serverInfo.name from the initialize response. */
+  serverName: string;
+  tools: string[];
+}
+
+export interface MachineScanResult {
+  platform: string;
+  apps: MachineAppInfo[];
+  runtimes: MachineRuntimeInfo[];
+  servers: MachineMcpServer[];
+}
+
+/**
+ * Scan this machine without reading any app's config file: installed
+ * MCP-capable apps, available package runners, and already-running local MCP
+ * servers (ports owned by MCP-looking processes are probed with a real
+ * initialize + tools/list handshake). Desktop only.
+ */
+export async function scanMachineForMcp(): Promise<MachineScanResult> {
+  return invoke<MachineScanResult>("mcp_scan_machine", {});
 }
 
 /** Human-readable target for list rows ("https://…" or `npx -y pkg`). */

@@ -27,6 +27,12 @@ import {
   disconnectHiggsfield,
   hasHiggsfieldClientConfig,
 } from "../src/higgsfield";
+import {
+  loadMcpServers,
+  makeServerId,
+  saveMcpServers,
+  type McpServerConfig,
+} from "../src/mcp";
 import { connectGitHub, disconnectGitHub, githubConnected } from "../src/github";
 import {
   ensureFreeCadMcpServer,
@@ -49,12 +55,14 @@ interface Props {
   /** Render the panel embedded in the Settings page instead of as a modal. */
   inline?: boolean;
   onOpenAiSettings?: () => void;
+  /** Jump to Settings → MCP servers (where custom plugins are managed). */
+  onOpenMcp?: () => void;
 }
 
-type View = "picker" | "gmail" | "spotify" | "calendar" | "github" | "freecad" | "higgsfield";
+type View = "picker" | "gmail" | "spotify" | "calendar" | "github" | "freecad" | "higgsfield" | "create";
 
 
-export default function PluginsPanel({ isOpen = false, onClose = () => {}, inline = false }: Props) {
+export default function PluginsPanel({ isOpen = false, onClose = () => {}, inline = false, onOpenMcp }: Props) {
   const { t } = useTranslation();
   const { reportError } = useErrorHandler();
   const [view, setView] = useState<View>("picker");
@@ -84,6 +92,19 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   const [higgsConnected, setHiggsConnected] = useState(false);
   const [higgsError, setHiggsError] = useState("");
   const [higgsBusy, setHiggsBusy] = useState(false);
+
+  // ── "Create your own plugin" (custom MCP server) state ──────────────
+  const [customName, setCustomName] = useState("");
+  const [customTransport, setCustomTransport] = useState<"stdio" | "http">("stdio");
+  const [customUrl, setCustomUrl] = useState("");
+  const [customHeaders, setCustomHeaders] = useState("");
+  const [customCommand, setCustomCommand] = useState("");
+  const [customArgs, setCustomArgs] = useState("");
+  const [customCwd, setCustomCwd] = useState("");
+  const [customEnv, setCustomEnv] = useState("");
+  const [customImport, setCustomImport] = useState("");
+  const [customError, setCustomError] = useState("");
+  const [customSaved, setCustomSaved] = useState<string[]>([]);
 
   // ── FreeCAD setup state ─────────────────────────────────────────────
   const [freecadState, setFreecadState] = useState<FreeCadStatus | null>(null);
@@ -233,6 +254,157 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   };
   const dropHiggsfield = () => { disconnectHiggsfield(); setHiggsConnected(false); setHiggsError(""); };
 
+  /** Parse an optional JSON object field (headers / env). */
+  const parseJsonField = (
+    raw: string,
+    label: string
+  ): { value?: Record<string, string>; error?: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) return { value: {} };
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("expected a JSON object");
+      }
+      return {
+        value: Object.fromEntries(
+          Object.entries(parsed as Record<string, unknown>).map(([k, v]) => [k, String(v)])
+        ),
+      };
+    } catch (e) {
+      return { error: `${label}: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  };
+
+  /** Turn the form into an MCP server config and persist it. MCP servers are
+   *  the app's plugin mechanism: the agent picks their tools up automatically. */
+  const createCustomPlugin = () => {
+    setCustomError("");
+    setCustomSaved([]);
+    const name = customName.trim();
+    if (!name) {
+      setCustomError("Give the plugin a name.");
+      return;
+    }
+    let server: McpServerConfig;
+    if (customTransport === "http") {
+      const url = customUrl.trim();
+      if (!url) {
+        setCustomError("Enter the MCP endpoint URL.");
+        return;
+      }
+      const headers = parseJsonField(customHeaders, "Headers");
+      if (headers.error) {
+        setCustomError(headers.error);
+        return;
+      }
+      server = {
+        id: makeServerId(),
+        name,
+        enabled: true,
+        transport: "http",
+        url,
+        headers:
+          Object.keys(headers.value ?? {}).length > 0 ? headers.value : undefined,
+      };
+    } else {
+      const command = customCommand.trim();
+      if (!command) {
+        setCustomError("Enter the command to run.");
+        return;
+      }
+      const env = parseJsonField(customEnv, "Environment");
+      if (env.error) {
+        setCustomError(env.error);
+        return;
+      }
+      const args = (customArgs.match(/(?:[^\s"]+|"[^"]*")+/g) ?? []).map((a) =>
+        a.replace(/^"|"$/g, "")
+      );
+      server = {
+        id: makeServerId(),
+        name,
+        enabled: true,
+        transport: "stdio",
+        command,
+        args,
+        cwd: customCwd.trim() || undefined,
+        env: Object.keys(env.value ?? {}).length > 0 ? env.value : undefined,
+      };
+    }
+    saveMcpServers([...loadMcpServers(), server]);
+    setCustomSaved([name]);
+    setCustomName("");
+    setCustomUrl("");
+    setCustomHeaders("");
+    setCustomCommand("");
+    setCustomArgs("");
+    setCustomCwd("");
+    setCustomEnv("");
+  };
+
+  /** Import one or more servers from Claude Desktop / Cursor style JSON. */
+  const importPluginJson = () => {
+    setCustomError("");
+    setCustomSaved([]);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(customImport);
+    } catch (e) {
+      setCustomError(`Invalid JSON: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    const root =
+      parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    const entries: Array<[string, Record<string, unknown>]> = [];
+    const group = root.mcpServers;
+    if (group && typeof group === "object" && !Array.isArray(group)) {
+      for (const [name, cfg] of Object.entries(group as Record<string, unknown>)) {
+        if (cfg && typeof cfg === "object") {
+          entries.push([name, cfg as Record<string, unknown>]);
+        }
+      }
+    } else {
+      entries.push([String(root.name ?? "Custom plugin"), root]);
+    }
+    const added: McpServerConfig[] = [];
+    for (const [name, cfg] of entries) {
+      const url =
+        typeof cfg.url === "string"
+          ? cfg.url
+          : typeof cfg.serverUrl === "string"
+            ? cfg.serverUrl
+            : "";
+      const command = typeof cfg.command === "string" ? cfg.command : "";
+      if (!url && !command) continue;
+      const objectStrings = (value: unknown) =>
+        value && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(
+              Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, String(v)])
+            )
+          : undefined;
+      added.push({
+        id: makeServerId(),
+        name,
+        enabled: true,
+        transport: url ? "http" : "stdio",
+        url: url || undefined,
+        headers: objectStrings(cfg.headers),
+        command: command || undefined,
+        args: Array.isArray(cfg.args) ? cfg.args.map(String) : undefined,
+        cwd: typeof cfg.cwd === "string" ? cfg.cwd : undefined,
+        env: objectStrings(cfg.env),
+      });
+    }
+    if (added.length === 0) {
+      setCustomError("No usable servers found — each entry needs a url or command.");
+      return;
+    }
+    saveMcpServers([...loadMcpServers(), ...added]);
+    setCustomSaved(added.map((s) => s.name));
+    setCustomImport("");
+  };
+
   const connectFreecad = async () => {
     setFreecadError("");
     setFreecadBusy(true);
@@ -258,8 +430,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
     void freecadDisable().then(setFreecadState).catch(() => undefined);
   };
 
-  const content = view === "picker" ? (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 w-full items-start">
+  const content = view === "picker" ? (    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 w-full items-start">
       {/* <p className="m-0 mb-1 text-[11px] leading-4 text-[var(--text-muted)]">
         //{t("plugins.eachUnlocks")}
       </p> */}
@@ -362,7 +533,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
         onClick={() => setView("higgsfield")}
         className="flex items-center gap-3 rounded-md border-(--border) bg-(--fill-0) px-3 py-2.5 text-left transition hover:bg-(--fill-2) w-50"
       >
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-(--fill-2)"><IoVideocamOutline size={20} /></span>
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-(--fill-0)"><img src = "../../src/assets/images/higgs.svg"/></span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[12.5px] font-medium text-[var(--text-primary)]">Higgsfield</span>
           <span className="block truncate text-[10.5px] text-[var(--text-muted)]">
@@ -371,13 +542,30 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
         </span>
         {higgsConnected && <span className="text-[9px] text-[var(--success)]">Connected</span>}
       </button>
-      <button onClick  = {()=> alert("Coming Soon")} className = " flex items-center gap-3 rounded-md bg-(--fill-0) px-3 py-2.5 my-3 text-left transition hover:bg-(--fill-2) w-50">
+      <button onClick = {() => setView("create")} className = " flex items-center gap-3 rounded-md border-(--border) bg-(--fill-0) px-3 py-2.5 my-3 text-left transition hover:bg-(--fill-2) w-50">
         <IoAddOutline size = {18}/>
-        <span className = "block turncare text-[12.5px] font-medium text-[var(--text-primary)]">
+        <span className = "block truncate text-[12.5px] font-medium text-[var(--text-primary)]">
           Create your own plugin
         </span>
       </button>
     </div>
+  ) : view === "create" ? (
+    <CreatePluginSetup
+      name={customName} setName={setCustomName}
+      transport={customTransport} setTransport={setCustomTransport}
+      url={customUrl} setUrl={setCustomUrl}
+      headers={customHeaders} setHeaders={setCustomHeaders}
+      command={customCommand} setCommand={setCustomCommand}
+      args={customArgs} setArgs={setCustomArgs}
+      cwd={customCwd} setCwd={setCustomCwd}
+      env={customEnv} setEnv={setCustomEnv}
+      importJson={customImport} setImportJson={setCustomImport}
+      error={customError}
+      saved={customSaved}
+      onCreate={createCustomPlugin}
+      onImport={importPluginJson}
+      onOpenMcp={onOpenMcp}
+    />
   ) : view === "freecad" ? (
     <FreeCadSetup
       status={freecadState}
@@ -423,7 +611,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   if (inline) {
     return (
       <div className="flex flex-col gap-3">
-        {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad" || view === "higgsfield") && (
+        {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad" || view === "higgsfield" || view === "create") && (
           <button
             onClick={() => setView("picker")}
             className="flex w-fit items-center gap-1.5 rounded-md px-2 py-1 -ml-2 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
@@ -442,7 +630,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
       {/* Header */}
       <div className="flex items-center justify-between border-b border-(--border) px-5 py-4">
         <div className="flex items-center gap-2">
-          {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad" || view === "higgsfield") ? (
+          {(view === "gmail" || view === "spotify" || view === "calendar" || view === "github" || view === "freecad" || view === "higgsfield" || view === "create") ? (
             <button
               onClick={() => setView("picker")}
               aria-label={t("plugins.backToPlugins")}
@@ -455,7 +643,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
           )}
           <div>
             <h2 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-              {view === "gmail" ? "Gmail" : view === "spotify" ? "Spotify" : view === "calendar" ? "Google Calendar" : view === "github" ? "GitHub" : view === "freecad" ? "FreeCAD" : view === "higgsfield" ? "Higgsfield" : t("plugins.title")}
+              {view === "gmail" ? "Gmail" : view === "spotify" ? "Spotify" : view === "calendar" ? "Google Calendar" : view === "github" ? "GitHub" : view === "freecad" ? "FreeCAD" : view === "higgsfield" ? "Higgsfield" : view === "create" ? "Create your own plugin" : t("plugins.title")}
             </h2>
             <p className="m-0 text-[11.5px] text-[var(--text-muted)]">
               {view === "gmail"
@@ -478,7 +666,9 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
                       ? higgsConnected
                         ? t("plugins.higgsfieldCapability")
                         : t("plugins.connectHiggsfield")
-                      : t("plugins.connectExternal")}
+                      : view === "create"
+                        ? "Add a custom MCP server"
+                        : t("plugins.connectExternal")}
             </p>
           </div>
         </div>
@@ -505,7 +695,9 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
                 ? t("plugins.freecadFooter")
                 : view === "higgsfield"
                   ? t("plugins.higgsfieldFooter")
-                  : t("plugins.moreSoon")}
+                  : view === "create"
+                    ? "MCP · extends the agent's tools"
+                    : t("plugins.moreSoon")}
         </span>
         <button
           onClick={() => onClose()}
@@ -889,6 +1081,205 @@ function HiggsfieldSetup(p: HiggsfieldSetupProps) {
           {p.error}
         </div>
       )}
+    </div>
+  );
+}
+
+interface CreatePluginSetupProps {
+  name: string;
+  setName: (v: string) => void;
+  transport: "stdio" | "http";
+  setTransport: (v: "stdio" | "http") => void;
+  url: string;
+  setUrl: (v: string) => void;
+  headers: string;
+  setHeaders: (v: string) => void;
+  command: string;
+  setCommand: (v: string) => void;
+  args: string;
+  setArgs: (v: string) => void;
+  cwd: string;
+  setCwd: (v: string) => void;
+  env: string;
+  setEnv: (v: string) => void;
+  importJson: string;
+  setImportJson: (v: string) => void;
+  error: string;
+  saved: string[];
+  onCreate: () => void;
+  onImport: () => void;
+  onOpenMcp?: () => void;
+}
+
+/** "Create your own plugin" form: a custom MCP server, which is how Struct
+ *  plugins work. Saved servers are enabled immediately and synced to the
+ *  signed-in account like every other MCP config. */
+function CreatePluginSetup(p: CreatePluginSetupProps) {
+  const fieldLabel = "text-[11px] font-medium text-[var(--text-secondary)]";
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="m-0 text-[11px] leading-4 text-[var(--text-muted)]">
+        Plugins are MCP servers. Describe one below and the agent can call its tools on the next request.
+      </p>
+
+      <div className="flex items-center gap-1 self-start rounded-md bg-(--fill-1) p-0.5">
+        {(["stdio", "http"] as const).map((tr) => (
+          <button
+            key={tr}
+            type="button"
+            onClick={() => p.setTransport(tr)}
+            className={`rounded px-2.5 py-1 text-[11px] transition ${
+              p.transport === tr
+                ? "bg-(--fill-2) text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+            }`}
+          >
+            {tr === "stdio" ? "Local command" : "Remote HTTP"}
+          </button>
+        ))}
+      </div>
+
+      <label className="flex flex-col gap-1">
+        <span className={fieldLabel}>Plugin name</span>
+        <input
+          value={p.name}
+          onChange={(e) => p.setName(e.target.value)}
+          placeholder="My plugin"
+          spellCheck={false}
+          className={GMAIL_INPUT}
+        />
+      </label>
+
+      {p.transport === "http" ? (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className={fieldLabel}>MCP endpoint URL</span>
+            <input
+              value={p.url}
+              onChange={(e) => p.setUrl(e.target.value)}
+              placeholder="https://example.com/mcp"
+              spellCheck={false}
+              className={GMAIL_INPUT}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className={fieldLabel}>Headers (JSON, optional)</span>
+            <input
+              value={p.headers}
+              onChange={(e) => p.setHeaders(e.target.value)}
+              placeholder='{"Authorization": "Bearer …"}'
+              spellCheck={false}
+              className={GMAIL_INPUT + " font-mono text-[11px]"}
+            />
+          </label>
+        </>
+      ) : (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className={fieldLabel}>Command</span>
+            <input
+              value={p.command}
+              onChange={(e) => p.setCommand(e.target.value)}
+              placeholder="npx"
+              spellCheck={false}
+              className={GMAIL_INPUT}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className={fieldLabel}>Arguments</span>
+            <input
+              value={p.args}
+              onChange={(e) => p.setArgs(e.target.value)}
+              placeholder="-y @modelcontextprotocol/server-filesystem /path/to/folder"
+              spellCheck={false}
+              className={GMAIL_INPUT + " font-mono text-[11px]"}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className={fieldLabel}>Working directory (optional)</span>
+            <input
+              value={p.cwd}
+              onChange={(e) => p.setCwd(e.target.value)}
+              placeholder="/path/to/project"
+              spellCheck={false}
+              className={GMAIL_INPUT + " font-mono text-[11px]"}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className={fieldLabel}>Environment (JSON, optional)</span>
+            <input
+              value={p.env}
+              onChange={(e) => p.setEnv(e.target.value)}
+              placeholder='{"API_KEY": "value"}'
+              spellCheck={false}
+              className={GMAIL_INPUT + " font-mono text-[11px]"}
+            />
+          </label>
+        </>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={p.onCreate}
+          className="rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3)"
+        >
+          Add plugin
+        </button>
+        <span className="text-[10.5px] text-[var(--text-muted)]">New plugins start enabled.</span>
+      </div>
+
+      {p.error && (
+        <div className="rounded-md border border-(--danger) px-2.5 py-2 text-[11px] leading-4 text-[var(--danger)]">
+          {p.error}
+        </div>
+      )}
+
+      {p.saved.length > 0 && (
+        <div className="rounded-md border border-(--border) bg-(--fill-1) px-3 py-2.5 text-[11.5px] leading-4">
+          <p className="m-0 text-[var(--success)]">Added {p.saved.join(", ")}.</p>
+          {p.onOpenMcp ? (
+            <button
+              type="button"
+              onClick={p.onOpenMcp}
+              className="mt-1 text-[var(--accent)] underline underline-offset-2"
+            >
+              Manage in MCP servers
+            </button>
+          ) : (
+            <p className="m-0 mt-1 text-[10.5px] text-[var(--text-muted)]">
+              Manage it in Settings → MCP servers.
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="mt-1 border-t border-(--border) pt-3">
+        <p className="m-0 mb-1 text-[11px] font-medium text-[var(--text-secondary)]">Import from JSON</p>
+        <p className="m-0 mb-1.5 text-[10.5px] leading-4 text-[var(--text-muted)]">
+          Paste a Claude Desktop / Cursor style config (<code>mcpServers</code>) or a single server object.
+        </p>
+        <textarea
+          value={p.importJson}
+          onChange={(e) => p.setImportJson(e.target.value)}
+          rows={4}
+          spellCheck={false}
+          placeholder={`{
+  "mcpServers": {
+    "memory": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"] }
+  }
+}`}
+          className="w-full resize-none rounded-md border border-(--border) bg-(--fill-1) px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={p.onImport}
+          disabled={!p.importJson.trim()}
+          className="mt-1.5 rounded-md bg-(--fill-2) px-3 py-1.5 text-[12px] text-[var(--text-primary)] transition hover:bg-(--fill-3) disabled:opacity-50"
+        >
+          Import config
+        </button>
+      </div>
     </div>
   );
 }

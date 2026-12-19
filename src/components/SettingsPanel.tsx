@@ -31,9 +31,11 @@ import {
   stopStdio, 
   describeServer, 
   discoverMcpServers,
+  scanMachineForMcp,
   serverFingerprint,
   type McpServerConfig,
-  type DiscoveredServer
+  type DiscoveredServer,
+  type MachineScanResult
 } from "../mcp";
 import type { LocalModelSelection } from "../localModels";
 import LocalModels from "../../components/LocalModels";
@@ -627,9 +629,15 @@ export default function SettingsPanel({
   const [mcpEnv, setMcpEnv] = useState("");
   const [mcpError, setMcpError] = useState("");
   const [mcpTest, setMcpTest] = useState<Record<string, string>>({});
+  /** Per-discovered-server test status, keyed by server fingerprint. */
+  const [mcpDiscoveredTest, setMcpDiscoveredTest] = useState<Record<string, string>>({});
   // --- MCP auto-discovery state ---
   const [mcpDiscovered, setMcpDiscovered] = useState<DiscoveredServer[] | null>(null);
   const [mcpScanBusy, setMcpScanBusy] = useState(false);
+  /** No-config scan of the machine: apps, runtimes, running MCP servers. */
+  const [machineScanBusy, setMachineScanBusy] = useState(false);
+  const [machineScan, setMachineScan] = useState<MachineScanResult | null>(null);
+  const [machineScanError, setMachineScanError] = useState("");
   /** Ids of discovered entries the user has imported, so the row can be
    *  marked as done instead of silently vanishing from the list. */
   const [mcpImported, setMcpImported] = useState<string[]>([]);
@@ -988,6 +996,7 @@ export default function SettingsPanel({
       const found = await discoverMcpServers(workspaceRoot);
       setMcpDiscovered(found);
       setMcpImported([]);
+      setMcpDiscoveredTest({});
       if (found.length === 0) {
         setMcpError(
           t("settings.mcpNoneFound")
@@ -1029,6 +1038,78 @@ export default function SettingsPanel({
     setMcpServers(next);
     saveMcpServers(next);
     setMcpImported(toAdd.map(serverFingerprint));
+  };
+
+  /**
+   * Try one discovered server: handshake + tools/list. Starting a local stdio
+   * server runs a command on this machine, so it asks first and shows exactly
+   * what will run. The process is stopped again afterwards.
+   */
+  const testDiscoveredServer = async (entry: DiscoveredServer) => {
+    const fp = serverFingerprint(entry.server);
+    if (
+      entry.server.transport === "stdio" &&
+      !window.confirm(
+        t("settings.mcpTestConfirm", {
+          name: entry.name,
+          target: describeServer(entry.server),
+        }),
+      )
+    ) {
+      return;
+    }
+    setMcpDiscoveredTest((prev) => ({ ...prev, [fp]: "…" }));
+    try {
+      const tools = await listMcpTools(entry.server);
+      setMcpDiscoveredTest((prev) => ({
+        ...prev,
+        [fp]: t("settings.mcpTools", {
+          count: tools.length,
+          s: tools.length === 1 ? "" : "s",
+        }),
+      }));
+    } catch (e) {
+      setMcpDiscoveredTest((prev) => ({
+        ...prev,
+        [fp]: `✕ ${e instanceof Error ? e.message : String(e)}`,
+      }));
+    } finally {
+      if (entry.server.transport === "stdio") void stopStdio(entry.server.id);
+    }
+  };
+
+  /** Scan the computer itself: installed MCP apps, runtimes, running servers. */
+  const scanMachine = async () => {
+    setMachineScanBusy(true);
+    setMachineScanError("");
+    try {
+      setMachineScan(await scanMachineForMcp());
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setMachineScanError(
+        /outside Electron/i.test(message)
+          ? t("settings.mcpMachineDesktopOnly")
+          : /not implemented/i.test(message)
+            ? t("settings.mcpMachineRestart")
+            : message,
+      );
+    } finally {
+      setMachineScanBusy(false);
+    }
+  };
+
+  /** Adopt a running local MCP endpoint as a configured HTTP server. */
+  const addMachineServer = (s: MachineScanResult["servers"][number]) => {
+    const server: McpServerConfig = {
+      id: makeServerId(),
+      name: s.serverName || `Local MCP :${s.port}`,
+      enabled: true,
+      transport: "http",
+      url: s.url,
+    };
+    const next = [...mcpServers, server];
+    setMcpServers(next);
+    saveMcpServers(next);
   };
 
   /** Live connectivity check: handshake + tools/list. */
@@ -2002,10 +2083,34 @@ export default function SettingsPanel({
                                   <div className="truncate text-[10px] text-[var(--text-faint)]">
                                     {describeServer(d.server)}
                                   </div>
-                                  <div className="truncate text-[9.5px] text-[var(--text-faint)]">
+                                  <div className="truncate text-[9.5px] text-[var(--text-faint)]" title={d.path}>
                                     {t("settings.mcpFrom", { app: d.app })}
                                   </div>
+                                  {mcpDiscoveredTest[fp] && (
+                                    <div
+                                      className={`truncate text-[9.5px] ${
+                                        mcpDiscoveredTest[fp] === "…"
+                                          ? "text-[var(--text-muted)]"
+                                          : mcpDiscoveredTest[fp].startsWith("✕")
+                                            ? "text-[var(--danger)]"
+                                            : "text-[var(--success)]"
+                                      }`}
+                                      title={mcpDiscoveredTest[fp]}
+                                    >
+                                      {mcpDiscoveredTest[fp]}
+                                    </div>
+                                  )}
                                 </div>
+                                <button
+                                  type="button"
+                                  onClick={() => void testDiscoveredServer(d)}
+                                  disabled={mcpDiscoveredTest[fp] === "…"}
+                                  className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-40"
+                                >
+                                  {mcpDiscoveredTest[fp] === "…"
+                                    ? t("settings.mcpTesting")
+                                    : t("settings.mcpTest")}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => importDiscoveredServer(d)}
@@ -2017,6 +2122,134 @@ export default function SettingsPanel({
                               </div>
                             );
                           })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* No-config scan: installed apps, runtimes and running servers. */}
+                    <div className="rounded-md bg-(--fill-1) px-2.5 py-2">
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12px] font-medium text-[var(--text-primary)]">
+                            {t("settings.mcpMachineTitle")}
+                          </p>
+                          <p className="text-[10.5px] leading-4 text-[var(--text-muted)]">
+                            {t("settings.mcpMachineDesc")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void scanMachine()}
+                          disabled={machineScanBusy}
+                          className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {machineScanBusy
+                            ? t("settings.mcpScanning")
+                            : t("settings.mcpScanMachine")}
+                        </button>
+                      </div>
+
+                      {machineScanError && (
+                        <p className="mt-2 text-[10.5px] leading-4 text-[var(--danger)]">
+                          {machineScanError}
+                        </p>
+                      )}
+
+                      {machineScan && (
+                        <div className="mt-2 flex flex-col gap-2">
+                          <div>
+                            <p className="text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
+                              {t("settings.mcpApps")}
+                            </p>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {machineScan.apps
+                                .filter((app) => app.installed)
+                                .map((app) => (
+                                  <span
+                                    key={app.id}
+                                    className="rounded bg-(--fill-2) px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]"
+                                  >
+                                    {app.name}
+                                  </span>
+                                ))}
+                              {machineScan.apps.every((app) => !app.installed) && (
+                                <span className="text-[10px] text-[var(--text-muted)]">
+                                  {t("settings.mcpNoApps")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
+                              {t("settings.mcpRuntimes")}
+                            </p>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {machineScan.runtimes.map((runtime) => (
+                                <span
+                                  key={runtime.id}
+                                  title={runtime.path}
+                                  className="rounded bg-(--fill-2) px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]"
+                                >
+                                  {runtime.name}
+                                </span>
+                              ))}
+                              {machineScan.runtimes.length === 0 && (
+                                <span className="text-[10px] text-[var(--text-muted)]">
+                                  {t("settings.mcpNoRuntimes")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
+                              {t("settings.mcpRunning")}
+                            </p>
+                            {machineScan.servers.length === 0 ? (
+                              <p className="mt-1 text-[10px] leading-4 text-[var(--text-muted)]">
+                                {t("settings.mcpNoRunning")}
+                              </p>
+                            ) : (
+                              machineScan.servers.map((server) => {
+                                const already = mcpServers.some(
+                                  (s) => s.transport === "http" && s.url === server.url
+                                );
+                                return (
+                                  <div
+                                    key={server.url}
+                                    className="mt-1 flex items-center gap-2 rounded bg-(--bg-elevated) px-2 py-1.5"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                                        {server.serverName || server.url}
+                                      </div>
+                                      <div
+                                        className="truncate text-[9.5px] text-[var(--text-faint)]"
+                                        title={server.command}
+                                      >
+                                        {server.url} ·{" "}
+                                        {t("settings.mcpTools", {
+                                          count: server.tools.length,
+                                          s: server.tools.length === 1 ? "" : "s",
+                                        })}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={already}
+                                      onClick={() => addMachineServer(server)}
+                                      className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-40"
+                                    >
+                                      {already
+                                        ? t("settings.mcpAdded")
+                                        : t("settings.mcpConnect")}
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -2284,7 +2517,7 @@ export default function SettingsPanel({
             )}
             {section === "plugins" && (
               <div>
-                <PluginsPanel inline />
+                <PluginsPanel inline onOpenMcp={() => setSection("mcp")} />
               </div>
             )}
             {section === "shortcuts" && (() => {

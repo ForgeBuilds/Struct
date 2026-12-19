@@ -757,5 +757,19 @@
   "settings.dataResetRatingDesc": "Show the “Rate Struct” dialog again on the next launch.",
   "settings.composerHeight": "Composer max height",
   "settings.composerHeightDesc": "How tall the message box grows before it starts scrolling.",
-  "settings.clearSearch": "Clear search"
+  "settings.clearSearch": "Clear search",
+  "settings.mcpTesting": "Testing…",
+  "settings.mcpTestConfirm": "Start “{name}” to test it?\n\n{target}\n\nThis runs the server's command on your computer. Only test servers you trust.",
+  "settings.mcpMachineTitle": "This computer",
+  "settings.mcpMachineDesc": "Find MCP apps and servers on this machine without reading config files.",
+  "settings.mcpScanMachine": "Scan",
+  "settings.mcpApps": "Apps",
+  "settings.mcpRuntimes": "Runtimes",
+  "settings.mcpRunning": "Running MCP servers",
+  "settings.mcpNoApps": "No known MCP apps detected.",
+  "settings.mcpNoRuntimes": "No package runners found.",
+  "settings.mcpNoRunning": "No running MCP servers found. Apps that aren’t running can still be imported from their config files.",
+  "settings.mcpConnect": "Connect",
+  "settings.mcpMachineDesktopOnly": "Machine scanning is available in the Struct desktop app.",
+  "settings.mcpMachineRestart": "The running app predates the machine scanner. Restart Struct, then scan again."
 }

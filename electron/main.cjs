@@ -57,6 +57,8 @@ const freellmapi = require('./freellmapi.cjs')
 const freecad = require('./freecad.cjs')
 /* Generic desktop control: screenshots + absolute pointer/keyboard (Linux). */
 const computerUse = require('./computerUse.cjs')
+/* Machine scan for MCP apps/servers without config files. */
+const mcpScan = require('./mcpScan.cjs')
 /* Live view of virtual desktops: x11vnc + a local WebSocket proxy. */
 const vnc = require('./vnc.cjs')
 
@@ -667,15 +669,42 @@ function mcpCands(root) {
     seen.add(p)
     try { if (existsSync(p) && statSync(p).isFile()) hits.push({ path: p, source: src }) } catch {}
   }
+  const os = require('node:os')
+  const h = os.homedir()
+  const win = process.platform === 'win32'
+  const mac = process.platform === 'darwin'
+  const xdg = process.env.XDG_CONFIG_HOME || join(h, '.config')
+  const appData = process.env.APPDATA || join(h, 'AppData', 'Roaming')
+  const macSupport = join(h, 'Library', 'Application Support')
+  const codeUser = win ? join(appData, 'Code', 'User') : mac ? join(macSupport, 'Code', 'User') : join(xdg, 'Code', 'User')
+
   if (root) {
-    push(join(root, '.mcp.json'), 'workspace')
-    push(join(root, '.vscode', 'mcp.json'), 'workspace-vscode')
-    push(join(root, 'mcp.json'), 'workspace-root')
+    push(join(root, '.mcp.json'), 'Workspace')
+    push(join(root, '.vscode', 'mcp.json'), 'VS Code (workspace)')
+    push(join(root, '.cursor', 'mcp.json'), 'Cursor (workspace)')
+    push(join(root, 'mcp.json'), 'Workspace')
   }
-  const h = require('node:os').homedir()
-  push(join(h, '.config', 'neo', 'mcp.json'), 'user')
-  push(join(h, '.neo', 'mcp.json'), 'user-legacy')
-  if (process.platform === 'win32' && process.env.APPDATA) push(join(process.env.APPDATA, 'neo', 'mcp.json'), 'user-windows')
+
+  // Struct's own config
+  push(join(xdg, 'neo', 'mcp.json'), 'Struct')
+  push(join(h, '.neo', 'mcp.json'), 'Struct (legacy)')
+  if (win) push(join(appData, 'neo', 'mcp.json'), 'Struct')
+
+  // Other MCP clients installed on the machine
+  push(
+    win ? join(appData, 'Claude', 'claude_desktop_config.json')
+      : mac ? join(macSupport, 'Claude', 'claude_desktop_config.json')
+        : join(xdg, 'Claude', 'claude_desktop_config.json'),
+    'Claude Desktop'
+  )
+  push(join(h, '.claude.json'), 'Claude Code')
+  push(join(h, '.cursor', 'mcp.json'), 'Cursor')
+  push(win ? join(appData, 'Code', 'User', 'mcp.json') : mac ? join(macSupport, 'Code', 'User', 'mcp.json') : join(xdg, 'Code', 'User', 'mcp.json'), 'VS Code')
+  push(join(h, '.codeium', 'windsurf', 'mcp_config.json'), 'Windsurf')
+  push(join(h, '.lmstudio', 'mcp.json'), 'LM Studio')
+  push(join(h, '.continue', 'config.json'), 'Continue')
+  push(join(codeUser, 'globalStorage', 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json'), 'Cline')
+  push(join(codeUser, 'globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'mcp_settings.json'), 'Roo Code')
   return hits
 }
 function mcpStart(o) {
@@ -1777,6 +1806,7 @@ async function invokeB(cmd, a) {
     const r = a.workspaceRoot !== undefined ? a.workspaceRoot : a.workspace_root
     return mcpCands(r !== undefined ? r : null)
   }
+  if (cmd === 'mcp_scan_machine') return mcpScan.scanMachine()
   if (cmd === 'expand_env_string') return expandEnv(String(a.input !== undefined ? a.input : ''))
   if (cmd === 'mcp_stdio_start') return mcpStart(a)
   if (cmd === 'mcp_stdio_send') return mcpSend(a)
