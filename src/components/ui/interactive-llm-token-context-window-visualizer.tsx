@@ -145,7 +145,7 @@ export function Component({
   return (
     <section
       className={cn(
-        "w-full max-w-2xl rounded-2xl bg-[var(--bg-elevated)] p-5 text-[var(--text-primary)] shadow-sm sm:p-6",
+        "w-full max-w-2xl rounded-2xl bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-sm sm:p-6",
         className,
       )}
     >

@@ -96,7 +96,7 @@ const components: Components = {
     <h4 className="mb-1.5 mt-3 text-[13px] font-semibold text-[var(--text-primary)]">{children}</h4>
   ),
   p: ({ children }) => (
-    <p className="my-1.5 leading-6 text-[var(--text-secondary)] first:mt-0 last:mb-0">{children}</p>
+    <p className="my-1.5 leading-[var(--chat-line-height,1.6)] text-[var(--text-secondary)] first:mt-0 last:mb-0">{children}</p>
   ),
   ul: ({ children }) => (
     <ul className="my-1.5 list-disc space-y-0.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-primary)]">{children}</ul>
@@ -104,30 +104,30 @@ const components: Components = {
   ol: ({ children }) => (
     <ol className="my-1.5 list-decimal space-y-0.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-primary)]">{children}</ol>
   ),
-  li: ({ children }) => <li className="leading-6">{children}</li>,
+  li: ({ children }) => <li className="leading-[var(--chat-line-height,1.6)]">{children}</li>,
   hr: () => <hr className="my-4 border-(--border)" />,
   blockquote: ({ children }) => (
-    <blockquote className="my-2.5  pl-3 text-[var(--text-secondary)]">
+    <blockquote className="my-2.5 rounded-r-md border-l-2 border-(--border-strong) bg-(--fill-1) py-1 pl-3 pr-2 text-[var(--text-secondary)]">
       {children}
     </blockquote>
   ),
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto">
+    <div className="my-3 overflow-x-auto rounded-md border border-(--border)">
       <table className="min-w-full border-collapse text-[13px]">{children}</table>
     </div>
   ),
   thead: ({ children }) => (
-    <thead className="">{children}</thead>
+    <thead>{children}</thead>
   ),
   th: ({ children }) => (
-    <th className="px-2.5 py-1.5 text-left font-medium text-[var(--text-primary)]">
+    <th className="border-b border-(--border) bg-(--fill-1) px-2.5 py-1.5 text-left font-medium text-[var(--text-primary)]">
       {children}
     </th>
   ),
   td: ({ children }) => (
-    <td className=" px-2.5 py-1.5 text-[var(--text-secondary)]">{children}</td>
+    <td className="border-b border-(--border) px-2.5 py-1.5 text-[var(--text-secondary)]">{children}</td>
   ),
-  tr: ({ children }) => <tr>{children}</tr>,
+  tr: ({ children }) => <tr className="transition-colors hover:bg-(--fill-1)">{children}</tr>,
   strong: ({ children }) => <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>,
   em: ({ children }) => <em className="text-[var(--text-primary)]">{children}</em>,
 };

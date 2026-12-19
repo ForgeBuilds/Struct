@@ -54,14 +54,14 @@
 /* Native OS frame: no drag regions, the system draws the title bar. */
 
 :root {
-  --bg-base: #1f1f1f;        /* Charcoal (Codex-like), not near-black */
-  --bg-panel: #191919;       /* Slightly recessed for sidebars */
-  --bg-elevated: #2b2b2b;    /* Popovers/Inputs */
-  --bg-active: #343434;      /* Hover/Selected */
-  --bg-input: #242424;       /* Input backgrounds */
+  --bg-base: #000000;        /* True black (OLED) before saved settings load */
+  --bg-panel: #0a0a0a;       /* Slightly lifted for sidebars */
+  --bg-elevated: #121212;    /* Popovers/Inputs */
+  --bg-active: #1c1c1c;      /* Hover/Selected */
+  --bg-input: #0e0e0e;       /* Input backgrounds */
 
-  --bg-chrome: #1a1a1a;      /* Activity bar/Title bar */
-  --bg-editor: #1f1f1f;
+  --bg-chrome: #000000;      /* Activity bar/Title bar */
+  --bg-editor: #000000;
 
   --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
@@ -96,10 +96,13 @@
   --radius-md: 6px;
   --radius-lg: 8px;
 
-  /* The app is dark-only: tell Chromium/Electron so native widgets
-     (select popups, scrollbars, form controls) render dark instead of
-     white with unreadable light text. */
+  /* Follow the resolved theme so native widgets (select popups, scrollbars,
+     form controls) match instead of staying dark on a light theme. */
   color-scheme: dark;
+}
+
+:root[data-theme-mode="light"] {
+  color-scheme: light;
 }
 
 /* Unified native-select styling: dark popup (via color-scheme), custom
@@ -110,8 +113,8 @@
   .ui-select {
     appearance: none;
     -webkit-appearance: none;
-    color-scheme: dark;
-    background-color: var(--bg-elevated);
+    color-scheme: inherit;
+    background-color: var(--bg-panel);
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a1a1a1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 9px center;
@@ -190,7 +193,7 @@
 
 /* Safety net for any select that missed the shared classes. */
 select {
-  color-scheme: dark;
+  color-scheme: inherit;
 }
 
 body {

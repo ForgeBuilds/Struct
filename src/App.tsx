@@ -4047,8 +4047,8 @@ const handleAnimationComplete = () => {
                   </label>
                 </div>
                       <AIComposer
-                  value={message}
-                  onValueChange={setMessage}
+                  prefill={message}
+                  onPrefillConsumed={() => setMessage("")}
                   onEffortChange={(effort) => {
                     effortTokensRef.current = outputTokensForEffort(effort);
                   }}

@@ -71,15 +71,16 @@ export interface ThemePreset {
   id: string;
   label: string;
   base: string;
-  panel: string;
-  elevated: string;
-  active: string;
 }
 
-/** Two modes only — Dark and Light. Any other stored id falls back to Dark on load. */
+/** Two modes only — Dark and Light. Any other stored id falls back to Dark on load.
+ *  Surfaces and ink are derived from `base` at runtime, so every preset (and any
+ *  custom color) gets a fully harmonized palette. */
 export const THEMES: ThemePreset[] = [
-  { id: "neo", label: "Dark", base: "#1f1f1f", panel: "#191919", elevated: "#2b2b2b", active: "#343434" },
-  { id: "paper", label: "Light", base: "#f6f7f9", panel: "#eef1f5", elevated: "#ffffff", active: "#e3e8ef" },
+  // True black for OLED dark mode.
+  { id: "neo", label: "Dark", base: "#000000" },
+  // Soft paper white — easy on the eyes instead of a blinding #fff.
+  { id: "paper", label: "Light", base: "#ececec" },
 ];
 
 export const ACCENT_SWATCHES: Array<{ label: string; value: string }> = [
@@ -447,12 +448,14 @@ export function deriveTheme(rawBase: string, brightness = 0, accent = "#3b82f6")
   const tint = (c: string, amt: number) => tintToward(c, base, amt);
   return {
     base,
-    panel: shade(base, 0.03 * dir),
-    elevated: shade(base, 0.055 * dir),
-    active: shade(base, 0.09 * dir),
-    chrome: shade(base, -0.025 * dir),
+    // Slightly larger steps than a mid-gray base needs: on true black every
+    // surface has to lift away from zero to stay distinguishable.
+    panel: shade(base, 0.04 * dir),
+    elevated: shade(base, 0.07 * dir),
+    active: shade(base, 0.11 * dir),
+    chrome: shade(base, -0.02 * dir),
     editor: base,
-    input: shade(base, 0.045 * dir),
+    input: shade(base, 0.055 * dir),
     /* Applied AFTER tinting so the hue nudge can never break readability:
        primary 7:1, secondary/muted 4.5:1, faint 3:1 (large/decorative). */
     textPrimary: ensureContrast(tint(ink.primary, 0.06), base, 7),
@@ -484,13 +487,14 @@ export function resolveThemeVars(s: UiSettings): Record<string, string> {
   const accentSoftAlpha = accentContrast >= 6 ? 0.12 : accentContrast >= 4 ? 0.16 : 0.2;
   return {
     "--bg-base": d.base,
-    // Hand-tuned presets keep their panels; custom colors get fully derived ones.
-    "--bg-panel": custom ? d.panel : theme.panel,
-    "--bg-elevated": custom ? d.elevated : theme.elevated,
-    "--bg-active": custom ? d.active : theme.active,
-    "--bg-chrome": custom ? d.chrome : shade(theme.base, -0.025),
-    "--bg-editor": custom ? d.editor : theme.base,
-    "--bg-input": custom ? d.input : theme.panel,
+    // Everything is derived from the base color, so presets and custom
+    // backgrounds share one dynamic, readable surface system.
+    "--bg-panel": d.panel,
+    "--bg-elevated": d.elevated,
+    "--bg-active": d.active,
+    "--bg-chrome": d.chrome,
+    "--bg-editor": d.editor,
+    "--bg-input": d.input,
     "--border": alpha(0.08),
     "--border-strong": alpha(0.16),
     "--fill-1": alpha(0.035),

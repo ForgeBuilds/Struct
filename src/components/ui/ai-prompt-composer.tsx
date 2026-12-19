@@ -64,8 +64,14 @@ export type AttachResult =
   | Promise<string | string[] | void>;
 
 export interface AIComposerProps {
+  /** Controlled draft. Omit to let the composer own its text (recommended:
+   *  avoids re-rendering the host app on every keystroke). */
   value?: string;
   onValueChange?: (value: string) => void;
+  /** One-shot text injected by the host (e.g. a suggestion card). */
+  prefill?: string;
+  /** Called after `prefill` has been applied so the host can clear it. */
+  onPrefillConsumed?: () => void;
   placeholder?: string;
   disabled?: boolean;
   busy?: boolean;
@@ -281,6 +287,8 @@ function FolderIcon() {
 export default function AIComposer({
   value,
   onValueChange,
+  prefill,
+  onPrefillConsumed,
   placeholder,
   disabled = false,
   busy = false,
@@ -314,6 +322,14 @@ export default function AIComposer({
     },
     [isControlled, onValueChange],
   );
+
+  // Host-driven one-shot prefill (suggestion cards). Consumed immediately so
+  // ordinary typing never flows back through the host.
+  useEffect(() => {
+    if (!prefill) return;
+    setDraft(prefill);
+    onPrefillConsumed?.();
+  }, [prefill, onPrefillConsumed, setDraft]);
 
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [mode, setMode] = useState(defaultMode);

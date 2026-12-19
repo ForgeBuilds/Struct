@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { getChatActivity, type ChatActivitySummary } from "../lib/chatActivity";
-
+import { Oval } from 'react-loader-spinner'
 /**
  * GitHub-style contribution heatmap of days chats were started, read from the
  * synced `chats` table (created_at) for the signed-in account.
@@ -148,12 +148,23 @@ export default function AccountActivityGraph({ userId }: { userId: string | null
           {failed
             ? "Couldn’t load chats from Supabase."
             : loading
-              ? "Reading your chats from Supabase…"
+              ? 
+               <Oval
+                height={16}
+                width={16}
+                color="#4fa94d"
+                wrapperStyle={{}}
+                wrapperClass=""
+                visible={true}
+                ariaLabel='oval-loading'
+                secondaryColor="#121312"
+                strokeWidth={2}
+                strokeWidthSecondary={2}
+                  /> 
               : hasChats
                 ? `${summary?.totalChats ?? 0} chat${summary?.totalChats === 1 ? "" : "s"} · last ${WEEKS} weeks · peak ${maxDaily}/day`
-                : "No chats yet — start one in Struct."}
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
+                : "No Activity yet"}
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9px] uppercase tracking-wide text-[var(--text-faint)] mx-78">
           Less
           {LEVEL_COLORS.map((color) => (
             <span
@@ -164,6 +175,8 @@ export default function AccountActivityGraph({ userId }: { userId: string | null
           ))}
           More
         </span>
+        </span>
+        
       </div>
     </div>
   );

@@ -12,6 +12,9 @@ import {
   LANGUAGE_CODES,
   LANGUAGE_OPTIONS,
   THEMES,
+  contrastRatio,
+  deriveTheme,
+  harmonizeAccent,
   isValidHex,
   clearRecentFiles,
   clearRecentFolders,
@@ -564,6 +567,18 @@ const SECTION_ICONS: Record<SectionId, React.ReactNode> = {
 /** Sidebar group order (labels come from the translated section metadata). */
 const GROUP_ORDER: Array<SectionMeta["group"]> = ["Personal", "Workspace", "AI", "System"];
 
+/** Quick starting points for a custom background (dark + soft light). */
+const BG_PRESETS = [
+  "#000000",
+  "#0b0f14",
+  "#101418",
+  "#16110d",
+  "#0d1512",
+  "#ececec",
+  "#e9e4da",
+  "#e6edf5",
+];
+
 export default function SettingsPanel({
   open,
   settings,
@@ -583,6 +598,11 @@ export default function SettingsPanel({
   const { t, language: selectedValue } = useTranslation(open);
   /** Filters the navigation only — section content is untouched. */
   const [navQuery, setNavQuery] = useState("");
+  /** Free-text hex draft for the custom background (committed when valid). */
+  const [bgHexDraft, setBgHexDraft] = useState("");
+  useEffect(() => {
+    setBgHexDraft(settings.customBackground ?? "");
+  }, [settings.customBackground]);
   const navQueryNormalized = navQuery.trim().toLowerCase();
   const translatedSections = SECTIONS.map((item) => ({
     ...item,
@@ -1179,9 +1199,9 @@ export default function SettingsPanel({
       className="dialog-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-[-var(--bg-panel] p-2 sm:p-6"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="panel-in flex h-[min(780px,94vh)] w-full max-w-7xl flex-col overflow-hidden rounded-xl border-(--border) bg-transparent sm:flex-row">
+      <div className="panel-in flex h-[min(780px,94vh)] w-full max-w-7xl flex-col overflow-hidden rounded-xl bg-transparent sm:flex-row">
         {/* ── Left nav */}
-        <aside className="flex shrink-0 flex-col bg-[var(--bg-panel)] sm:w-[244px] sm:border-r sm:border-(--border)">
+        <aside className="flex shrink-0 flex-col bg-[var(--bg-panel)] sm:w-[244px] ">
           <p className="hidden px-4 pb-1.5 pt-4 text-[11px] font-medium text-[var(--text-muted)] sm:block">
             {t("app.settings")}
           </p>
@@ -1323,7 +1343,7 @@ export default function SettingsPanel({
               type="button"
               onClick={onClose}
               aria-label={t("settings.close")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-red-500 hover:text-[var(--text-primary)]"
             >
               <IoClose size={19} />
             </button>
@@ -1338,19 +1358,20 @@ export default function SettingsPanel({
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {THEMES.map((th) => {
                     const selected = settings.themeId === th.id && !settings.customBackground;
+                    const preview = deriveTheme(th.base);
                     return (
                       <button
                         key={th.id}
                         type="button"
                         onClick={() => onChange({ themeId: th.id, customBackground: null })}
-                        className={`rounded-lg p-2 text-left transition ${
+                        className={`rounded-lg border p-2 text-left transition ${
                           selected
                             ? "border-(--accent) bg-(--fill-1)"
                             : "border-(--border) hover:border-(--border-strong) hover:bg-(--fill-1)"
                         }`}
                       >
                         <div className="mb-1.5 flex gap-1">
-                          {[th.base, th.panel, th.elevated, th.active].map((c) => (
+                          {[preview.base, preview.panel, preview.elevated, preview.active].map((c) => (
                             <span
                               key={c}
                               className="h-4 flex-1 rounded-[3px] border border-(--border)"
@@ -1376,7 +1397,7 @@ export default function SettingsPanel({
 
                 <SectionTitle>{t("settings.background")}</SectionTitle>
                 <Row title={t("settings.customBg")} description={t("settings.customBgDesc")}>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
                     <input
                       type="color"
                       aria-label={t("settings.customBg")}
@@ -1386,7 +1407,25 @@ export default function SettingsPanel({
                           : (THEMES.find((th) => th.id === settings.themeId) ?? THEMES[0]).base
                       }
                       onChange={(e) => onChange({ customBackground: e.target.value })}
-                      className="h-6 w-9 cursor-pointer rounded border border-(--border) bg-transparent p-0.5"
+                      className="h-7 w-9 cursor-pointer rounded border border-(--border) bg-transparent p-0.5"
+                    />
+                    <input
+                      type="text"
+                      value={bgHexDraft}
+                      onChange={(e) => setBgHexDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                      }}
+                      onBlur={() => {
+                        const raw = bgHexDraft.trim();
+                        const normalized = raw.startsWith("#") ? raw : `#${raw}`;
+                        if (isValidHex(normalized)) onChange({ customBackground: normalized });
+                        else setBgHexDraft(settings.customBackground ?? "");
+                      }}
+                      placeholder="#000000"
+                      spellCheck={false}
+                      aria-label={t("settings.bgHex")}
+                      className="h-7 w-20 rounded-md bg-(--fill-1) px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
                     />
                     {settings.customBackground && (
                       <button
@@ -1399,17 +1438,103 @@ export default function SettingsPanel({
                     )}
                   </div>
                 </Row>
+                <Row title={t("settings.bgPresets")} description={t("settings.bgPresetsDesc")}>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {BG_PRESETS.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        title={color}
+                        aria-label={`${t("settings.bgPresets")} ${color}`}
+                        onClick={() => onChange({ customBackground: color })}
+                        className={`h-5 w-5 rounded-full border transition ${
+                          settings.customBackground === color
+                            ? "border-(--text-primary)"
+                            : "border-(--border-strong) hover:border-(--text-muted)"
+                        }`}
+                        style={{ background: color }}
+                      />
+                    ))}
+                  </div>
+                </Row>
                 {settings.customBackground && (
                   <Row title={t("settings.bgBrightness")} description={t("settings.bgBrightnessDesc")}>
-                    <Slider
-                      value={settings.bgBrightness ?? 0}
-                      min={-0.35}
-                      max={0.35}
-                      step={0.05}
-                      onChange={(v) => onChange({ bgBrightness: v })}
-                    />
+                    <div className="flex items-center gap-2">
+                      <Slider
+                        value={settings.bgBrightness ?? 0}
+                        min={-0.35}
+                        max={0.35}
+                        step={0.05}
+                        onChange={(v) => onChange({ bgBrightness: v })}
+                      />
+                      {(settings.bgBrightness ?? 0) !== 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onChange({ bgBrightness: 0 })}
+                          className="rounded-md bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                        >
+                          {t("settings.resetBtn")}
+                        </button>
+                      )}
+                    </div>
                   </Row>
                 )}
+                {settings.customBackground && isValidHex(settings.customBackground) && (() => {
+                  const preview = deriveTheme(
+                    settings.customBackground,
+                    settings.bgBrightness ?? 0,
+                    settings.accent,
+                  );
+                  const previewAccent = harmonizeAccent(settings.accent, preview.base);
+                  const ratio = contrastRatio(preview.textPrimary, preview.base);
+                  return (
+                    <div className="py-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                          {t("settings.bgPreview")}
+                        </p>
+                        <span className="text-[10px] text-[var(--text-faint)]">
+                          {preview.isDark ? t("settings.themeDark") : t("settings.themeLight")} ·{" "}
+                          {ratio.toFixed(1)}:1
+                        </span>
+                      </div>
+                      <div
+                        className="mt-2 rounded-lg border p-3"
+                        style={{ background: preview.base, borderColor: preview.active }}
+                      >
+                        <p className="text-[12px] font-medium" style={{ color: preview.textPrimary }}>
+                          {t("settings.bgPreviewTitle")}
+                        </p>
+                        <p className="mt-0.5 text-[11px]" style={{ color: preview.textSecondary }}>
+                          {t("settings.bgPreviewSecondary")}
+                        </p>
+                        <p className="text-[10px]" style={{ color: preview.textMuted }}>
+                          {t("settings.bgPreviewMuted")}
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="rounded px-2 py-0.5 text-[10px] font-medium"
+                            style={{ background: previewAccent, color: preview.onAccent }}
+                          >
+                            {t("settings.accent")}
+                          </span>
+                          <span
+                            className="rounded px-2 py-0.5 text-[10px]"
+                            style={{ background: preview.panel, color: preview.textPrimary }}
+                          >
+                            {t("settings.surface")}
+                          </span>
+                          <span
+                            className="rounded px-2 py-0.5 text-[10px]"
+                            style={{ background: preview.elevated, color: preview.textPrimary }}
+                          >
+                            {t("settings.bgPreviewElevated")}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* <SectionTitle>{t("settings.seasonalSection")}</SectionTitle>
                 <Row
@@ -1814,7 +1939,7 @@ export default function SettingsPanel({
                       : !signedIn
                         ? "Sign in required — keys live in your account."
                         : byokEntitled
-                          ? "Stored encrypted (AES-256-GCM) in your account — never written to disk."
+                          ? "Stored encrypted (AES-256-GCM) in your account"
                           : "Locked — sign in to store a provider key in your account."
                 }>
                   {aiNeedsKey && !accountLoading && byokEntitled && (
@@ -1840,9 +1965,9 @@ export default function SettingsPanel({
                 )}
                 {aiNeedsKey && byokEntitled && (
                   <div className="flex flex-col gap-1.5 pb-3">
-                    <p className="text-[10.5px] leading-4 text-[var(--text-muted)]">
+                    {/* <p className="text-[10.5px] leading-4 text-[var(--text-muted)]">
                       {t("settings.byokNote")}
-                    </p>
+                    </p> */}
                     <div className="flex gap-1.5">
                       <div className="relative flex-1">
                         <input
@@ -1861,13 +1986,14 @@ export default function SettingsPanel({
                           disabled={accountLoading}
                           className="w-full rounded-md bg-(--fill-1) py-1.5 pl-2.5 pr-14 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
                         />
-                        <button
+                        {/*Gonna add function to it later but keeping it off for security purposes*/}
+                        {/* <button
                           type="button"
                           onClick={() => setShowAiKey((v) => !v)}
                           className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                         >
                           {showAiKey ? t("settings.hideBtn") : t("settings.showBtn")}
-                        </button>
+                        </button> */}
                       </div>
                       <button
                         type="button"
@@ -1952,6 +2078,7 @@ export default function SettingsPanel({
                     <option value={32768}>32k</option>
                     <option value={65536}>64k</option>
                     <option value={131072}>128k</option>
+                    <option value = {1000000}>1 Million</option>
                   </select>
                 </Row>
 

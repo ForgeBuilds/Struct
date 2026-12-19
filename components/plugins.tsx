@@ -3,7 +3,7 @@
 // to i18n.ts to change it as i did this to maintain the multiple language compatibility and i apologize if its obscure 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { IoAddOutline, IoArrowBack, IoClose, IoExtensionPuzzle, IoVideocamOutline} from "react-icons/io5";
+import { IoAddOutline, IoArrowBack, IoClose, IoExtensionPuzzle } from "react-icons/io5";
 import { useErrorHandler } from "../src/errorContext";
 import { useTranslation } from "../src/i18n";
 import {TbWorldWww} from "react-icons/tb";
