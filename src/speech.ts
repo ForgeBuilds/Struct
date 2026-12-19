@@ -57,8 +57,12 @@ export function transcriptionTarget(settings: AISettings): TranscriptionTarget |
   };
 }
 
-/** Best-effort language hint (Whisper accepts ISO-639-1 codes). */
-export function speechLanguage(): string | undefined {
+/** Best-effort language hint (Whisper accepts ISO-639-1 codes). An explicit
+ *  override (Settings → Chat & Composer → Dictation language) wins over the
+ *  system locale. */
+export function speechLanguage(override?: string | null): string | undefined {
+  const chosen = (override ?? "").trim().toLowerCase();
+  if (/^[a-z]{2}$/.test(chosen)) return chosen;
   if (typeof navigator === "undefined") return undefined;
   const tag = navigator.language || "";
   const code = tag.split("-")[0]?.toLowerCase();

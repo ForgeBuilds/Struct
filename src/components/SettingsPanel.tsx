@@ -9,14 +9,18 @@ import { useTranslation } from "../i18n";
 import {
   ACCENT_SWATCHES,
   DEFAULT_UI_SETTINGS,
+  LANGUAGE_CODES,
   LANGUAGE_OPTIONS,
   THEMES,
   isValidHex,
   clearRecentFiles,
   clearRecentFolders,
+  getRecentFiles,
+  getRecentFolders,
   type UiSettings,
 } from "../uiSettings";
 import type { AISettings, ProviderId } from "../types";
+import { DEFAULT_SETTINGS } from "../types";
 import { PROVIDER_OPTIONS, providerById } from "../providers";
 import { checkProviderConnection } from "../providerConnection";
 import { 
@@ -41,8 +45,22 @@ import appIcon from "../assets/images/icon.png";
 import CanvasJSReact from "@canvasjs/react-charts";
 
 import {
-  IoClose, IoInformationCircleOutline,
-  IoLockClosedOutline, IoOpenOutline, IoSearch
+  IoChatbubblesOutline,
+  IoChatbubbleEllipsesOutline,
+  IoClose,
+  IoFilmOutline,
+  IoFolderOpenOutline,
+  IoInformationCircleOutline,
+  IoKeypadOutline,
+  IoOpenOutline,
+  IoPersonCircleOutline,
+  IoSearch,
+  IoServerOutline,
+  IoShieldCheckmarkOutline,
+  IoStatsChartOutline,
+  IoAdd,
+  IoGlobe,
+  IoColorFillSharp,
 } from "react-icons/io5";
 import {
   formatTokens,
@@ -148,7 +166,7 @@ function TokenShareRing({
       role="img"
       aria-label={`${label}: ${boundedPercent}%, ${tokens.toLocaleString()} tokens`}
     >
-      <svg viewBox="0 0 72 72" className="h-26 w-26 shrink-0 -rotate-90">
+      <svg viewBox="0 0 72 72" className="h-20 w-20 shrink-0 -rotate-90">
         <circle cx="36" cy="36" r={radius} fill="none" stroke="var(--fill-3)" strokeWidth="7" />
         <circle
           cx="36"
@@ -186,10 +204,12 @@ function TokenShareRing({
 export type SectionId =
   | "dashboard"
   | "Theme"
+  | "chat"
   | "ai"
+  | "agent"
+  | "mcp"
   | "editor"
-  //| "terminal"
-  //| "files"
+  | "files"
   | "plugins"
   | "data"
   | "shortcuts"
@@ -298,11 +318,11 @@ function Row({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-2.5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-      <div className="min-w-0">
-        <p className="text-[12.5px] font-medium text-[var(--text-primary)]">{title}</p>
+    <div className="group/row flex flex-col gap-3 rounded-md px-2 py-4 transition-colors hover:bg-(--fill-1)/40 sm:flex-row sm:items-center sm:justify-between sm:gap-10">
+      <div className="min-w-0 max-w-xl">
+        <p className="text-[13px] font-medium text-[var(--text-primary)]">{title}</p>
         {description && (
-          <p className="mt-0.5 text-[11px] leading-4 text-[var(--text-muted)]">{description}</p>
+          <p className="mt-1 text-[11.5px] leading-[1.55] text-[var(--text-muted)]">{description}</p>
         )}
       </div>
       <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 sm:justify-end">{children}</div>
@@ -311,7 +331,14 @@ function Row({
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
-  return <p className="mb-2 mt-6 text-[11px] text-[var(--text-muted)] first:mt-0">{children}</p>;
+  return (
+    <div className="mb-1 mt-9 flex items-center gap-3 first:mt-0">
+      <p className="select-none text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+        {children}
+      </p>
+      <span aria-hidden className="h-px min-w-6 flex-1 bg-(--border)" />
+    </div>
+  );
 }
 
 /** Export a JSON snapshot of all settings via a browser download. */
@@ -336,7 +363,7 @@ interface SectionMeta {
   id: SectionId;
   label: string;
   hint: string;
-  group: "Personal" | "Workspace" | "System";
+  group: "Personal" | "Workspace" | "AI" | "System";
   labelKey: string;
   hintKey: string;
   groupKey: string;
@@ -356,44 +383,94 @@ const SECTIONS: SectionMeta[] = [
   },
   {
     id: "Theme",
-    label: "Change the appearance to your liking",
-    hint: "Theme, glass, accent and language",
+    label: "Appearance",
+    hint: "Theme, background, fonts and motion",
     group: "Workspace",
     labelKey: "settings.appearance",
     hintKey: "settings.hintAppearance",
     groupKey: "settings.navGroupWorkspace",
-    keywords: "theme dark light color colour accent glass translucent blur background contrast christmas seasonal halloween thanksgiving autumn fall",
+    keywords: "theme dark light color colour accent glass translucent blur background contrast brightness font typeface motion animation reduce christmas seasonal halloween thanksgiving autumn fall",
+  },
+  {
+    id: "chat",
+    label: "Chat & Composer",
+    hint: "Messages, sending, effort and dictation",
+    group: "Workspace",
+    labelKey: "settings.chat",
+    hintKey: "settings.hintChat",
+    groupKey: "settings.navGroupWorkspace",
+    keywords: "chat message font size width column enter send ctrl effort reasoning context badge dictation speech language voice whisper",
+  },
+  {
+    id: "editor",
+    label: "Media editor",
+    hint: "Defaults for video export",
+    group: "Workspace",
+    labelKey: "settings.mediaEditor",
+    hintKey: "settings.hintMediaEditor",
+    groupKey: "settings.navGroupWorkspace",
+    keywords: "media editor image video export quality crf speed ffmpeg",
   },
   {
     id: "ai",
-    label: "AI Settings",
-    hint: "Providers, models, keys and MCP tools",
-    group: "Workspace",
-    labelKey: "settings.ai",
+    label: "AI Providers",
+    hint: "Provider, connection, model and local context",
+    group: "AI",
+    labelKey: "settings.aiProviders",
     hintKey: "settings.hintAi",
-    groupKey: "settings.navGroupWorkspace",
-    keywords: "provider model api key byok ollama openai anthropic google groq mcp tools",
+    groupKey: "settings.navGroupAi",
+    keywords: "provider model api key byok openai anthropic google groq ollama llama.cpp freellmapi endpoint temperature context",
+  },
+  {
+    id: "agent",
+    label: "Agent",
+    hint: "Tool access, approvals and system prompt",
+    group: "AI",
+    labelKey: "settings.agent",
+    hintKey: "settings.hintAgent",
+    groupKey: "settings.navGroupAi",
+    keywords: "agent system prompt auto approve tool allowance read-only permissions behavior",
+  },
+  {
+    id: "mcp",
+    label: "MCP servers",
+    hint: "Connect external tools",
+    group: "AI",
+    labelKey: "settings.mcp",
+    hintKey: "settings.hintMcp",
+    groupKey: "settings.navGroupAi",
+    keywords: "mcp model context protocol tools servers stdio http import claude cursor vscode",
   },
   {
     id: "dashboard",
     label: "Dashboard",
     hint: "Token usage, budgets and rate-limit estimates",
-    group: "Workspace",
+    group: "AI",
     labelKey: "settings.dashboard",
     hintKey: "settings.hintDashboard",
-    groupKey: "settings.navGroupWorkspace",
-    keywords: "tokens usage cost rate limits statistics budget",
+    groupKey: "settings.navGroupAi",
+    keywords: "tokens usage cost rate limits statistics budget chart",
   },
-  // {
-  //   id: "files",
-  //   label: "Files & Save",
-  //   hint: "Autosave and recent items",
-  //   group: "Workspace",
-  //   labelKey: "settings.files",
-  //   hintKey: "settings.hintFiles",
-  //   groupKey: "settings.navGroupWorkspace",
-  //   keywords: "autosave recent files folders save",
-  // },
+  {
+    id: "files",
+    label: "Files & Save",
+    hint: "Autosave and recent items",
+    group: "Workspace",
+    labelKey: "settings.files",
+    hintKey: "settings.hintFiles",
+    groupKey: "settings.navGroupWorkspace",
+    keywords: "autosave recent files folders save delay",
+  },
+  {
+    id: "shortcuts",
+    label: "Shortcuts",
+    hint: "Keyboard bindings at a glance",
+    group: "Workspace",
+    labelKey: "settings.shortcuts",
+    hintKey: "settings.hintShortcuts",
+    groupKey: "settings.navGroupWorkspace",
+    keywords: "keyboard keys hotkeys bindings commands",
+  },
   {
     id: "plugins",
     label: "Plugins",
@@ -402,28 +479,8 @@ const SECTIONS: SectionMeta[] = [
     labelKey: "settings.labelPlugins",
     hintKey: "settings.hintPlugins",
     groupKey: "settings.navGroupWorkspace",
-    keywords: "tools",
+    keywords: "tools extensions plugins",
   },
-  // {
-  //   id: "shortcuts",
-  //   label: "Shortcuts",
-  //   hint: "Keyboard bindings at a glance",
-  //   group: "Workspace",
-  //   labelKey: "settings.shortcuts",
-  //   hintKey: "settings.hintShortcuts",
-  //   groupKey: "settings.navGroupWorkspace",
-  //   keywords: "keyboard keys hotkeys bindings commands",
-  // },
-  // {
-  //   id: "terminal",
-  //   label: "Terminal",
-  //   hint: "Shell, fonts and scrollback",
-  //   group: "System",
-  //   labelKey: "settings.terminal",
-  //   hintKey: "settings.hintTerminal",
-  //   groupKey: "settings.navGroupSystem",
-  //   keywords: "shell command prompt font cursor scrollback",
-  // },
   {
     id: "data",
     label: "Privacy & Data",
@@ -432,31 +489,42 @@ const SECTIONS: SectionMeta[] = [
     labelKey: "settings.privacy",
     hintKey: "settings.hintPrivacy",
     groupKey: "settings.navGroupSystem",
-    keywords: "privacy data storage cloud delete clear recents reset",
+    keywords: "privacy data storage cloud delete clear recents reset export backup overlay",
   },
   {
     id: "about",
     label: "About",
-    hint: "Version, links and build information",
+    hint: "Version, links, updates and build information",
     group: "System",
     labelKey: "settings.about",
     hintKey: "settings.hintAbout",
     groupKey: "settings.navGroupSystem",
-    keywords: "version update github links help credits",
+    keywords: "version update github links help credits builds",
   },
 ];
 
-// const SHORTCUTS: Array<[string, string, string]> = [
-//   ["Ctrl+Shift+P", "Command palette", "settings.scCommand"],
-//   ["Ctrl+B", "Open AI settings", "settings.scAi"],
-//   ["Ctrl+Shift+E", "Toggle code editor", "settings.scEditor"],
-//   ["Ctrl+Shift+G", "Toggle git panel", "settings.scGit"],
-//   ["Ctrl+Shift+H", "Toggle chat history", "settings.scHistory"],
-//   ["Ctrl+`", "Toggle terminal dock", "settings.scTerm"],
-//   ["Ctrl+S", "Save active file", "settings.scSave"],
-//   ["Ctrl+/", "Toggle line comment", "settings.scComment"],
-//   ["Ctrl+,", "Open settings", "settings.scSettings"],
-// ];
+interface ShortcutEntry {
+  keys: string;
+  label: string;
+  labelKey?: string;
+  group: "General" | "Chat" | "Media editor";
+}
+
+const SHORTCUTS: ShortcutEntry[] = [
+  { keys: "Ctrl+Shift+P", label: "Command palette", labelKey: "settings.scCommand", group: "General" },
+  { keys: "Ctrl+,", label: "Open settings", labelKey: "settings.scSettings", group: "General" },
+  { keys: "Ctrl+Shift+O", label: "Open a workspace folder", group: "General" },
+  { keys: "Ctrl+B", label: "Open AI settings", labelKey: "settings.scAi", group: "General" },
+  { keys: "Ctrl+Shift+H", label: "Toggle chat history", labelKey: "settings.scHistory", group: "Chat" },
+  { keys: "Ctrl+N", label: "New chat", group: "Chat" },
+  { keys: "Enter", label: "Send message (Shift+Enter for a newline)", group: "Chat" },
+  { keys: "Ctrl/Cmd+Enter", label: "Send when Enter adds a newline", group: "Chat" },
+  { keys: "Esc", label: "Stop the agent / close dialogs", group: "Chat" },
+  { keys: "Ctrl+Z / Ctrl+Shift+Z", label: "Media editor: undo / redo", group: "Media editor" },
+  { keys: "Ctrl+S", label: "Media editor: save / export", labelKey: "settings.scSave", group: "Media editor" },
+  { keys: "Space", label: "Media editor: play/pause video", group: "Media editor" },
+  { keys: "V H C B I", label: "Media tools: move, pan, crop, brush, pick color", group: "Media editor" },
+];
 
 
 const ACCENT_LABEL_KEYS: Record<string, string> = {
@@ -473,6 +541,26 @@ const ACCENT_LABEL_KEYS: Record<string, string> = {
   Gold: "settings.accentGold",
   Mint: "settings.accentMint",
 };
+
+/** Sidebar glyphs, one per section (VS Code-style category list). */
+const SECTION_ICONS: Record<SectionId, React.ReactNode> = {
+  account: <IoPersonCircleOutline size={15} />,
+  Theme: <IoColorFillSharp size={15} />,
+  chat: <IoChatbubblesOutline size={15} />,
+  editor: <IoFilmOutline size={15} />,
+  files: <IoFolderOpenOutline size={15} />,
+  shortcuts: <IoKeypadOutline size={15} />,
+  plugins: <IoAdd size={15} />,
+  ai: <IoGlobe size={15} />,
+  agent: <IoChatbubbleEllipsesOutline size={15} />,
+  mcp: <IoServerOutline size={15} />,
+  dashboard: <IoStatsChartOutline size={15} />,
+  data: <IoShieldCheckmarkOutline size={15} />,
+  about: <IoInformationCircleOutline size={15} />,
+};
+
+/** Sidebar group order (labels come from the translated section metadata). */
+const GROUP_ORDER: Array<SectionMeta["group"]> = ["Personal", "Workspace", "AI", "System"];
 
 export default function SettingsPanel({
   open,
@@ -505,6 +593,12 @@ export default function SettingsPanel({
         `${s.label} ${s.hint} ${s.group} ${s.keywords}`.toLowerCase().includes(navQueryNormalized)
       )
     : translatedSections;
+  // VS Code-style sidebar: fixed category order with a small group label above
+  // each cluster. Empty groups disappear while searching.
+  const groupedSections = GROUP_ORDER.map((group) => ({
+    group,
+    items: visibleSections.filter((s) => s.group === group),
+  })).filter((entry) => entry.items.length > 0);
   // Stable callbacks: keep AccountSection (memoised) from re-rendering
   // whenever an unrelated settings field changes.
   const refreshAccount = useCallback(() => onAccountRefresh?.(), [onAccountRefresh]);
@@ -517,7 +611,6 @@ export default function SettingsPanel({
   } | null>(null);
   const [freeLLMAPIStatus, setFreeLLMAPIStatus] = useState<string | null>(null);
   const [freeLLMAPIStarting, setFreeLLMAPIStarting] = useState(false);
-  const [aiTab, setAiTab] = useState<"general" | "mcp">("general");
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>(() => loadMcpServers());
   useEffect(() => {
     const refreshMcp = () => setMcpServers(loadMcpServers());
@@ -669,29 +762,17 @@ export default function SettingsPanel({
     const id = window.setInterval(() => setUsageTick((t) => t + 1), 2000);
     return () => window.clearInterval(id);
   }, [section]);
-  const [creditInfoOpen, setCreditInfoOpen] = useState(false);
-  const creditInfoRef = useRef<HTMLDivElement>(null);
-  useEffect(()=> {
-      if (!setCreditInfoOpen) return;
-      const onPointerDown = (e :PointerEvent) => {
-        if (!creditInfoRef.current?.contains(e.target  as Node)) setCreditInfoOpen(false);
-      };
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key =="Escape") setCreditInfoOpen(false);
-
-      };
-      window.addEventListener("pointerdown", onPointerDown);
-      window.addEventListener("keydown", onKeyDown);
-      return () => {
-        window.removeEventListener("pointerdown", onPointerDown);
-        window.removeEventListener("keydown", onKeyDown);
-
-      };
-
-  }, [setCreditInfoOpen])
-  // --- "About builds" popover (sidebar footer) ---
   const [buildsInfoOpen, setBuildsInfoOpen] = useState(false);
   const buildsInfoRef = useRef<HTMLDivElement>(null);
+  // Bumped after clearing recents so the preview lists refresh.
+  const [recentsVersion, setRecentsVersion] = useState(0);
+  const [shortcutQuery, setShortcutQuery] = useState("");
+  const [diagCopied, setDiagCopied] = useState(false);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
+  // Jump back to the top when switching categories.
+  useEffect(() => {
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  }, [section]);
 
   // Close the popover on outside click or Escape.
   useEffect(() => {
@@ -789,6 +870,24 @@ export default function SettingsPanel({
       });
     } finally {
       setProviderCheckBusy(false);
+    }
+  };
+
+  /** Copy a short environment summary for bug reports. */
+  const copyDiagnostics = async () => {
+    const lines = [
+      "Struct v1.18.0",
+      `Runtime: ${window.neoDesktop ? "Desktop" : "Web"}`,
+      `Platform: ${navigator.platform || "unknown"}`,
+      `Language: ${navigator.language}`,
+      `User agent: ${navigator.userAgent}`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setDiagCopied(true);
+      window.setTimeout(() => setDiagCopied(false), 1600);
+    } catch {
+      setDiagCopied(false);
     }
   };
 
@@ -952,10 +1051,12 @@ export default function SettingsPanel({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
+      if (e.key !== "Escape") return;
+      // A nested dialog (sign-in modal) owns Escape while focus is inside it.
+      const target = e.target as Element | null;
+      if (target?.closest?.('[role="dialog"]')) return;
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -994,18 +1095,18 @@ export default function SettingsPanel({
   //       : `theme:${selectedSeasonalTheme}`;
   return (
     <div
-      className="dialog-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-(--scrim) p-2 sm:p-6"
+      className="dialog-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-[-var(--bg-panel] p-2 sm:p-6"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="panel-in flex h-[min(680px,92vh)] w-full max-w-5xl flex-col overflow-hidden rounded-lg  border-(--border) bg-[var(--bg-base)] sm:flex-row">
+      <div className="panel-in flex h-[min(780px,94vh)] w-full max-w-7xl flex-col overflow-hidden rounded-xl border-(--border) bg-transparent sm:flex-row">
         {/* ── Left nav */}
-        <aside className="flex shrink-0 flex-col  bg-[var(--bg-panel)] sm:w-[212px]">
-          <p className="hidden px-3.5 pb-1.5 pt-3.5 text-[11px] text-[var(--text-muted)] sm:block">
+        <aside className="flex shrink-0 flex-col bg-[var(--bg-panel)] sm:w-[244px] sm:border-r sm:border-(--border)">
+          <p className="hidden px-4 pb-1.5 pt-4 text-[11px] font-medium text-[var(--text-muted)] sm:block">
             {t("app.settings")}
           </p>
-          <div className="hidden px-2.5 pb-2 pt-2.5 sm:block">
+          <div className="hidden px-3 pb-2 pt-2.5 sm:block">
             <div className="relative">
-              <IoSearch className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-faint)]" />
+              <IoSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-faint)]" />
               <input
                 type="text"
                 value={navQuery}
@@ -1013,51 +1114,81 @@ export default function SettingsPanel({
                 placeholder={t("settings.search")}
                 spellCheck={false}
                 aria-label={t("settings.search")}
-                className="h-7 w-full rounded-md bg-(--fill-1) pl-7 pr-2 text-[11.5px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                className="h-8 w-full rounded-md bg-(--fill-1) pl-8 pr-8 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
               />
+              {navQuery && (
+                <button
+                  type="button"
+                  onClick={() => setNavQuery("")}
+                  aria-label={t("settings.clearSearch")}
+                  className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-[var(--text-faint)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                >
+                  <IoClose size={12} />
+                </button>
+              )}
             </div>
           </div>
-          <nav className="flex min-h-0 flex-1 items-center gap-0.5 overflow-x-auto p-1.5 sm:flex-col sm:items-stretch sm:overflow-x-visible sm:overflow-y-auto sm:p-2">
+          <nav className="flex min-h-0 flex-1 items-center gap-0.5 overflow-x-auto p-1.5 sm:flex-col sm:items-stretch sm:gap-0 sm:overflow-x-visible sm:overflow-y-auto sm:p-2.5">
 
             {visibleSections.length === 0 && (
               <p className="hidden px-2 py-3 text-[11px] leading-4 text-[var(--text-muted)] sm:block">
                 {t("settings.noSectionMatch", { query: navQuery.trim() })}
               </p>
             )}
-            {visibleSections.map((s) => {
-              const active = section === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setSection(s.id)}
-                  aria-current={active ? "page" : undefined}
-                  title={s.label}
-                  className={`flex shrink-0 items-center justify-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] transition-colors sm:w-full sm:justify-start sm:py-[6px] ${
-                    active
-                      ? "bg-(--fill-2) text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <span className="hidden min-w-0 flex-1 truncate sm:inline">{s.label}</span>
-                  {!signedIn && s.id === "account" && (
-                    <span
-                      className="hidden shrink-0 text-[var(--text-faint)] sm:inline"
-                      role="img"
-                      aria-label={t("settings.signInRequired")}
-                      title={t("settings.signInRequired")}
+            {groupedSections.map(({ group, items }) => (
+              <div
+                key={group}
+                className="flex shrink-0 items-center gap-0.5 sm:flex-col sm:items-stretch sm:gap-0.5"
+              >
+                <p className="hidden px-2 pb-1 pt-3 text-[9.5px] font-semibold uppercase tracking-[0.09em] text-[var(--text-faint)] sm:block">
+                  {group}
+                </p>
+                {items.map((s) => {
+                  const active = section === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setSection(s.id)}
+                      aria-current={active ? "page" : undefined}
+                      title={s.label}
+                      className={`group flex shrink-0 items-center justify-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] transition-colors sm:w-full sm:justify-start sm:py-[7px] ${
+                        active
+                          ? "bg-(--fill-2) text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                      }`}
                     >
-                      <IoLockClosedOutline className="h-3 w-3" />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span
+                        aria-hidden
+                        className={`inline-flex shrink-0 ${
+                          active
+                            ? "text-(--accent)"
+                            : "text-[var(--text-faint)] group-hover:text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {SECTION_ICONS[s.id]}
+                      </span>
+                      <span className="hidden min-w-0 flex-1 truncate sm:inline">{s.label}</span>
+                      {!signedIn && s.id === "account" && (
+                        <span
+                          className="hidden shrink-0 text-[var(--text-faint)] sm:inline"
+                          role="img"
+                          aria-label={t("settings.signInRequired")}
+                          title={t("settings.signInRequired")}
+                        >
+                          Sign/Log in
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
-          
+{/*           
           <div className="hidden px-3 py-2.5 text-[10px] text-[var(--text-faint)] sm:block">
             <div ref={buildsInfoRef} className="relative flex items-center justify-between gap-2">
-              <span className="relative">V1.18.0</span>
+              <span className="relative">V1.19.0</span>
               <button
                 type="button"
                 aria-label={t("settings.aboutBuilds")}
@@ -1092,34 +1223,37 @@ export default function SettingsPanel({
                 </div>
               )}
             </div>
-          </div>
+          </div> */}
         </aside>
 
         {/* ── Content */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex shrink-0 items-center justify-between gap-3 border-(--border) px-4 py-2.5">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col ">
+          <header className="flex shrink-0 items-center justify-between gap-3  px-7 py-4">
             <div className="min-w-0">
-              <h2 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+              <p className="text-[9.5px] font-semibold uppercase tracking-[0.1em] text-[var(--text-faint)]">
+                {activeMeta.group}
+              </p>
+              <h2 className="mt-0.5 truncate text-[15px] font-medium text-[var(--text-primary)]">
                 {activeMeta.label}
               </h2>
-              <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{activeMeta.hint}</p>
+              <p className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">{activeMeta.hint}</p>
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label={t("settings.close")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
             >
-              <IoClose size={12} />
+              <IoClose size={19} />
             </button>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto w-full max-w-3xl px-4 py-4">
+          <div ref={contentScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div key={section} className="settings-content-in mx-auto w-full max-w-5xl px-6 py-7 sm:px-8">
 
             {section === "Theme" && (
               <div>
-                <SectionTitle>{t("settings.theme")}</SectionTitle>
+                {/* <SectionTitle>{t("settings.theme")}</SectionTitle> */}
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {THEMES.map((th) => {
                     const selected = settings.themeId === th.id && !settings.customBackground;
@@ -1128,7 +1262,7 @@ export default function SettingsPanel({
                         key={th.id}
                         type="button"
                         onClick={() => onChange({ themeId: th.id, customBackground: null })}
-                        className={`rounded-lg border p-2 text-left transition ${
+                        className={`rounded-lg p-2 text-left transition ${
                           selected
                             ? "border-(--accent) bg-(--fill-1)"
                             : "border-(--border) hover:border-(--border-strong) hover:bg-(--fill-1)"
@@ -1151,13 +1285,50 @@ export default function SettingsPanel({
                   })}
                 </div>
 
-                <SectionTitle>{t("settings.surface")}</SectionTitle>
+                {/* <SectionTitle>{t("settings.surface")}</SectionTitle>
                 <Row
                   title={t("settings.glassy")}
                   description={t("settings.glassyDesc")}
                 >
                   <Toggle checked={settings.glass ?? true} onChange={(v) => onChange({ glass: v })} />
+                </Row> */}
+
+                <SectionTitle>{t("settings.background")}</SectionTitle>
+                <Row title={t("settings.customBg")} description={t("settings.customBgDesc")}>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      aria-label={t("settings.customBg")}
+                      value={
+                        settings.customBackground && isValidHex(settings.customBackground)
+                          ? settings.customBackground
+                          : (THEMES.find((th) => th.id === settings.themeId) ?? THEMES[0]).base
+                      }
+                      onChange={(e) => onChange({ customBackground: e.target.value })}
+                      className="h-6 w-9 cursor-pointer rounded border border-(--border) bg-transparent p-0.5"
+                    />
+                    {settings.customBackground && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ customBackground: null })}
+                        className="rounded-md bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                      >
+                        {t("settings.bgReset")}
+                      </button>
+                    )}
+                  </div>
                 </Row>
+                {settings.customBackground && (
+                  <Row title={t("settings.bgBrightness")} description={t("settings.bgBrightnessDesc")}>
+                    <Slider
+                      value={settings.bgBrightness ?? 0}
+                      min={-0.35}
+                      max={0.35}
+                      step={0.05}
+                      onChange={(v) => onChange({ bgBrightness: v })}
+                    />
+                  </Row>
+                )}
 
                 {/* <SectionTitle>{t("settings.seasonalSection")}</SectionTitle>
                 <Row
@@ -1203,15 +1374,16 @@ export default function SettingsPanel({
                   />
                 </Row> */}
 
+                {/* Seasonal palettes (temporarily disabled):
                 <div className="py-4">
-                  {/* <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                  <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
                     {t("settings.seasonalPalettes")}
                   </p>
                   <p className="mt-0.5 text-[11px] leading-4 text-[var(--text-muted)]">
                     {t("settings.seasonalPalettesDesc")}
-                  </p> */}
-                  <div className= "w-45">
-                    {/* {SEASONAL_THEMES.map((theme) => {
+                  </p>
+                  <div className="w-45">
+                    {SEASONAL_THEMES.map((theme) => {
                       const palette = settings.seasonalPalettes?.[theme.id] ?? "auto";
                       return (
                         <label
@@ -1240,12 +1412,35 @@ export default function SettingsPanel({
                           </select>
                         </label>
                       );
-                    })} */}
+                    })}
                   </div>
                 </div>
+                */}
+
+                <SectionTitle>{t("settings.typography")}</SectionTitle>
+                <Row title={t("settings.uiFont")} description={t("settings.uiFontDesc")}>
+                  <select
+                    value={settings.uiFont ?? "system"}
+                    onChange={(e) => onChange({ uiFont: e.target.value as UiSettings["uiFont"] })}
+                    className="ui-select w-44"
+                  >
+                    <option value="system">{t("settings.fontSystem")}</option>
+                    <option value="rounded">{t("settings.fontRounded")}</option>
+                    <option value="serif">{t("settings.fontSerif")}</option>
+                    <option value="mono">{t("settings.fontMono")}</option>
+                  </select>
+                </Row>
+
+                <SectionTitle>{t("settings.motion")}</SectionTitle>
+                <Row title={t("settings.reduceMotion")} description={t("settings.reduceMotionDesc")}>
+                  <Toggle
+                    checked={!!settings.reduceMotion}
+                    onChange={(v) => onChange({ reduceMotion: v })}
+                  />
+                </Row>
 
                 <SectionTitle>{t("settings.accent")}</SectionTitle>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 py-2">
                   {ACCENT_SWATCHES.map((sw) => { const accentKey = ACCENT_LABEL_KEYS[sw.label] ?? sw.label; return (
                     <button
                       key={sw.value}
@@ -1268,7 +1463,11 @@ export default function SettingsPanel({
                     title={t("settings.customAccent")}
                     className="h-6 w-9 cursor-pointer rounded border border-(--border) bg-transparent p-0.5"
                   />
+                  <span className="ml-1 font-mono text-[10.5px] text-[var(--text-faint)]">
+                    {settings.accent}
+                  </span>
                 </div>
+                <SectionTitle>{t("settings.language")}</SectionTitle>
                 <Row title={t("settings.changeLanguage")}>
                   <select
                     value={selectedValue}
@@ -1284,6 +1483,114 @@ export default function SettingsPanel({
                   </select>
                 </Row>
                           </div>
+            )}
+            {section === "chat" && (
+              <div>
+                <SectionTitle>{t("settings.chatMessages")}</SectionTitle>
+                <Row title={t("settings.chatFontSize")} description={t("settings.chatFontSizeDesc")}>
+                  <Slider
+                    value={settings.chatFontSize ?? 14}
+                    min={12}
+                    max={18}
+                    step={0.5}
+                    unit="px"
+                    onChange={(v) => onChange({ chatFontSize: v })}
+                  />
+                </Row>
+                <Row title={t("settings.chatWidth")} description={t("settings.chatWidthDesc")}>
+                  <div className="flex shrink-0 overflow-hidden rounded-md border border-(--border)">
+                    {(["compact", "default", "wide"] as const).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => onChange({ chatWidth: w })}
+                        className={`px-3 py-1 text-[11.5px] transition ${
+                          (settings.chatWidth ?? "default") === w
+                            ? "bg-(--fill-3) text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-(--fill-2)"
+                        }`}
+                      >
+                        {w === "compact"
+                          ? t("settings.widthCompact")
+                          : w === "wide"
+                            ? t("settings.widthWide")
+                            : t("settings.widthDefault")}
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+
+                <Row title={t("settings.chatLineHeight")} description={t("settings.chatLineHeightDesc")}>
+                  <Slider
+                    value={settings.chatLineHeight ?? 1.6}
+                    min={1.3}
+                    max={2.2}
+                    step={0.05}
+                    onChange={(v) => onChange({ chatLineHeight: v })}
+                  />
+                </Row>
+                <Row title={t("settings.historyWidth")} description={t("settings.historyWidthDesc")}>
+                  <Slider
+                    value={settings.historySidebarWidth ?? 320}
+                    min={240}
+                    max={480}
+                    step={10}
+                    unit="px"
+                    onChange={(v) => onChange({ historySidebarWidth: v })}
+                  />
+                </Row>
+
+                <SectionTitle>{t("settings.composer")}</SectionTitle>
+                <Row title={t("settings.enterToSend")} description={t("settings.enterToSendDesc")}>
+                  <Toggle
+                    checked={settings.enterToSend !== false}
+                    onChange={(v) => onChange({ enterToSend: v })}
+                  />
+                </Row>
+                <Row title={t("settings.composerHeight")} description={t("settings.composerHeightDesc")}>
+                  <Slider
+                    value={settings.composerMaxHeight ?? 160}
+                    min={96}
+                    max={320}
+                    step={8}
+                    unit="px"
+                    onChange={(v) => onChange({ composerMaxHeight: v })}
+                  />
+                </Row>
+                <Row title={t("settings.defaultEffort")} description={t("settings.defaultEffortDesc")}>
+                  <select
+                    value={settings.defaultEffort ?? "Medium"}
+                    onChange={(e) => onChange({ defaultEffort: e.target.value })}
+                    className="ui-select w-36"
+                  >
+                    {["Low", "Medium", "High", "Extra", "Max"].map((effort) => (
+                      <option key={effort} value={effort}>{effort}</option>
+                    ))}
+                  </select>
+                </Row>
+                <Row title={t("settings.contextBadge")} description={t("settings.contextBadgeDesc")}>
+                  <Toggle
+                    checked={settings.showContextBadge !== false}
+                    onChange={(v) => onChange({ showContextBadge: v })}
+                  />
+                </Row>
+
+                <SectionTitle>{t("settings.speech")}</SectionTitle>
+                <Row title={t("settings.speechLanguage")} description={t("settings.speechLanguageDesc")}>
+                  <select
+                    value={settings.speechLanguage ?? ""}
+                    onChange={(e) => onChange({ speechLanguage: e.target.value })}
+                    className="ui-select w-48"
+                  >
+                    <option value="">{t("settings.speechAuto")}</option>
+                    {LANGUAGE_OPTIONS.map((language) => (
+                      <option key={language} value={LANGUAGE_CODES[language]}>
+                        {language}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+              </div>
             )}
             {section === "account" && (
               <AccountSection
@@ -1314,29 +1621,6 @@ export default function SettingsPanel({
                 </div>
               ) : (
               <div>
-                <div className="mb-4 flex w-fit gap-0.5 rounded-md bg-(--fill-1) p-0.5">
-                  {(
-                    [
-                      ["general", "settings.aiTabGeneral"],
-                      ["mcp", "settings.aiTabMcp"],
-                    ] as const
-                  ).map(([id, labelKey]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setAiTab(id)}
-                      className={`rounded px-2.5 py-1 text-[11px] transition ${
-                        aiTab === id
-                          ? "bg-(--fill-2) text-[var(--text-primary)]"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      {t(labelKey)}
-                    </button>
-                  ))}
-                </div>
-                {aiTab === "general" ? (
-                  <>
                 <SectionTitle>{t("settings.secProvider")}</SectionTitle>
                 <Row title={t("settings.aiProvider")} description={t("settings.aiProviderDesc")}>
                   <div className="relative shrink-0">
@@ -1353,6 +1637,11 @@ export default function SettingsPanel({
                     </select>
                   </div>
                 </Row>
+                {aiSpec.note && (
+                  <p className="-mt-1 pb-2 pl-2 text-[11px] leading-4 text-[var(--text-muted)]">
+                    {aiSpec.note}
+                  </p>
+                )}
                 {/* {(aiSpec.note || aiNeedsKey) && (
                   <p className="pb-3 text-[11px] leading-4 text-[var(--text-muted)]">
                     {aiSpec.note ??
@@ -1584,6 +1873,16 @@ export default function SettingsPanel({
                     <option value={131072}>128k</option>
                   </select>
                 </Row>
+
+                <p className="pt-1 text-[10.5px] text-[var(--text-faint)]">
+                  {signedIn
+                    ? t("settings.aiSyncIn")
+                    : t("settings.aiSyncOut")}
+                </p>
+              </div>
+              ))}
+            {section === "agent" && (
+              <div>
                 <SectionTitle>{t("settings.secBehavior")}</SectionTitle>
                 <Row title={t("settings.autoApprove")} description={t("settings.autoApproveDesc")}>
                   <Toggle checked={!!aiSettings.autoApproveTools} onChange={(v) => updateAi("autoApproveTools", v)} />
@@ -1598,289 +1897,312 @@ export default function SettingsPanel({
                     className="w-full resize-none rounded-md border border-transparent bg-(--fill-1) px-2.5 py-2 text-[12.5px] leading-5 text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
                   />
                 </div>
-
-                  </>
-                ) : (
-                  <>
-                <div className="flex flex-col gap-2 pb-2">
-                  {/* Auto-discovery: pick up servers the user already configured
-                      in Claude Desktop / Cursor / VS Code / Windsurf / .mcp.json. */}
-                  <div className="rounded-md bg-(--fill-1) px-2.5 py-2">
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[12px] font-medium text-[var(--text-primary)]">
-                          {t("settings.mcpImportTitle")}
-                        </p>
-                        <p className="text-[10.5px] leading-4 text-[var(--text-muted)]">
-                          {t("settings.mcpImportDesc")}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void scanForMcpServers()}
-                        disabled={mcpScanBusy}
-                        className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
-                      >
-                        {mcpScanBusy ? t("settings.mcpScanning") : t("settings.mcpScan")}
-                      </button>
-                    </div>
-
-                    {mcpDiscovered !== null && mcpDiscovered.length > 0 && (
-                      <div className="mt-2 flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] text-[var(--text-faint)]">
-                            {t("settings.mcpFound", { count: mcpDiscovered.length })}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={importAllDiscovered}
-                            className="rounded-md bg-(--fill-1) px-2.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
-                          >
-                            {t("settings.mcpImportAll")}
-                          </button>
-                        </div>
-                        {mcpDiscovered.map((d, i) => {
-                          const fp = serverFingerprint(d.server);
-                          const already = mcpServers.some((s) => serverFingerprint(s) === fp);
-                          const done = already || mcpImported.includes(fp);
-                          return (
-                            <div
-                              key={`${d.path}:${d.name}:${i}`}
-                              className="flex items-center gap-2 rounded-md bg-(--bg-elevated) px-2 py-1.5"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
-                                    {d.name}
-                                  </span>
-                                  <span className="shrink-0 rounded bg-(--fill-2) px-1 py-px text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
-                                    {d.server.transport}
-                                  </span>
-                                </div>
-                                <div className="truncate text-[10px] text-[var(--text-faint)]">
-                                  {describeServer(d.server)}
-                                </div>
-                                <div className="truncate text-[9.5px] text-[var(--text-faint)]">
-                                  {t("settings.mcpFrom", { app: d.app })}
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => importDiscoveredServer(d)}
-                                disabled={done}
-                                className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-40"
-                              >
-                                {done ? t("settings.mcpAdded") : t("settings.mcpImport")}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {mcpServers.length === 0 && (
-                    <p className="text-[11px] leading-4 text-[var(--text-muted)]">
-                      {t("settings.mcpEmpty")}
-                    </p>
-                  )}
-                  {mcpServers.map((s) => (
-                    <div key={s.id} className="flex items-center gap-2 rounded-md bg-(--fill-1) px-2.5 py-2">
-                      <button
-                        type="button"
-                        onClick={() => toggleMcpServer(s.id)}
-                        title={s.enabled ? t("settings.mcpDisable") : t("settings.mcpEnable")}
-                        className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
-                          s.enabled ? "bg-(--accent)" : "bg-(--fill-3)"
-                        }`}
-                      >
-                        <span
-                          className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${
-                            s.enabled ? "left-[14px]" : "left-0.5"
-                          }`}
-                        />
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`truncate text-[12px] font-medium ${s.enabled ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}>
-                            {s.name}
-                          </span>
-                          <span className="shrink-0 rounded bg-(--fill-2) px-1 py-px text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
-                            {s.transport}
-                          </span>
-                        </div>
-                        <div className="truncate text-[10px] text-[var(--text-faint)]">{describeServer(s)}</div>
-                        {mcpTest[s.id] && (
-                          <div className={`truncate text-[10px] ${mcpTest[s.id].startsWith("✕") ? "text-[var(--danger)]" : "text-[var(--success)]"}`}>
-                            {mcpTest[s.id]}
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void testMcpServer(s)}
-                        title={t("settings.mcpTestTitle")}
-                        className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
-                      >
-                        {t("settings.mcpTest")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeMcpServer(s.id)}
-                        aria-label={t("settings.mcpRemove", { name: s.name })}
-                        className="shrink-0 rounded p-1 text-[var(--text-muted)] transition hover:bg-red-500/10 hover:text-[var(--danger)]"
-                      >
-                        <IoClose size={11} />
-                      </button>
-                    </div>
-                  ))}
-                  <p className="mt-4 text-[11px] text-[var(--text-muted)]">{t("settings.mcpAddManual")}</p>
-                  {/* Transport picker */}
-                  <div className="flex items-center gap-1 self-start rounded-md bg-(--fill-1) p-0.5">
-                    {(["http", "stdio"] as const).map((tr) => (
-                      <button
-                        key={tr}
-                        type="button"
-                        onClick={() => setMcpTransport(tr)}
-                        className={`rounded px-2.5 py-1 text-[11px] transition ${
-                          mcpTransport === tr
-                            ? "bg-(--fill-2) text-[var(--text-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                        }`}
-                      >
-                        {tr === "http" ? t("settings.mcpHttp") : t("settings.mcpStdio")}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="text"
-                    value={mcpName}
-                    onChange={(e) => setMcpName(e.target.value)}
-                    placeholder={t("settings.mcpNamePh")}
-                    spellCheck={false}
-                    className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                  />
-                  {mcpTransport === "http" ? (
-                    <>
-                      <input
-                        type="text"
-                        value={mcpUrl}
-                        onChange={(e) => setMcpUrl(e.target.value)}
-                        placeholder={t("settings.mcpUrlPh")}
-                        spellCheck={false}
-                        className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                      />
-                      <input
-                        type="text"
-                        value={mcpHeaders}
-                        onChange={(e) => setMcpHeaders(e.target.value)}
-                         placeholder={t("settings.mcpHeadersPh")}
-                        spellCheck={false}
-                        className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={mcpCommand}
-                          onChange={(e) => setMcpCommand(e.target.value)}
-                          placeholder={t("settings.mcpCmdPh")}
-                          spellCheck={false}
-                          className="min-w-0 flex-1 rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                        />
-                        <input
-                          type="text"
-                          value={mcpArgs}
-                          onChange={(e) => setMcpArgs(e.target.value)}
-                           placeholder={t("settings.mcpArgsPh")}
-                          spellCheck={false}
-                          className="min-w-0 flex-[1.6] rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                        />
-                      </div>
-                      <input
-                        type="text"
-                        value={mcpCwd}
-                        onChange={(e) => setMcpCwd(e.target.value)}
-                         placeholder={t("settings.mcpCwdPh")}
-                        spellCheck={false}
-                        className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                      />
-                      <input
-                        type="text"
-                        value={mcpEnv}
-                        onChange={(e) => setMcpEnv(e.target.value)}
-                         placeholder={t("settings.mcpEnvPh")}
-                        spellCheck={false}
-                        className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
-                      />
-                    </>
-                  )}
-                  {mcpError && (
-                    <p className="text-[10.5px] leading-4 text-[var(--danger)]">{mcpError}</p>
-                  )}
+                <Row title={t("settings.systemPromptReset")} description={t("settings.systemPromptResetDesc")}>
                   <button
                     type="button"
-                    onClick={addMcpServer}
-                    disabled={!mcpName.trim()}
-                    className="self-start rounded-md bg-(--fill-1) px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={() => updateAi("systemPrompt", DEFAULT_SETTINGS.systemPrompt)}
+                    className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                   >
-                    {t("settings.mcpAdd")}
+                    {t("settings.resetBtn")}
                   </button>
-                </div>
-
-                  </>
-                )}
-                <p className="pt-1 text-[10.5px] text-[var(--text-faint)]">
-                  {signedIn
-                    ? t("settings.aiSyncIn")
-                    : t("settings.aiSyncOut")}
+                </Row>
+                <Row title={t("settings.toolAllowance")} description={t("settings.toolAllowanceDesc")}>
+                  <select
+                    aria-label={t("settings.toolAllowance")}
+                    value={aiSettings.toolAllowance ?? "all"}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      if (value === "all" || value === "read-only" || value === "none") {
+                        updateAi("toolAllowance", value);
+                      }
+                    }}
+                    className="ui-select w-48"
+                  >
+                    <option value="all">{t("app.toolAll")}</option>
+                    <option value="read-only">{t("app.toolReadOnly")}</option>
+                    <option value="none">{t("app.toolNone")}</option>
+                  </select>
+                </Row>
+                <Row title={t("settings.agentRounds")} description={t("settings.agentRoundsDesc")}>
+                  <Slider
+                    value={settings.agentMaxToolRounds ?? 75}
+                    min={10}
+                    max={200}
+                    step={5}
+                    onChange={(v) => onChange({ agentMaxToolRounds: v })}
+                  />
+                </Row>
+                <p className="pt-2 text-[10.5px] text-[var(--text-faint)]">
+                  {t("settings.agentNote")}
                 </p>
               </div>
-              ))}
-              {/*Editor had been deprecated since Release: v1.13.0 so this isnt needed anymore but dont edit this since it could be used later on
-              */}
-              
-            {/* {section === "editor" && (
-              <div>
-                <SectionTitle>{t("settings.edTypography")}</SectionTitle>
-                <Row title={t("settings.edFontSize")} description={t("settings.edFontSizeDesc")}>
-                  <Slider value={settings.editorFontSize} min={10} max={18} step={0.5} unit="px" onChange={(v) => onChange({ editorFontSize: v })} />
-                </Row>
-                <Row title={t("settings.edLineHeight")} description={t("settings.edLineHeightDesc")}>
-                  <Slider value={settings.editorLineHeight} min={16} max={30} step={1} unit="px" onChange={(v) => onChange({ editorLineHeight: v })} />
-                </Row>
+            )}
 
-                <SectionTitle>{t("settings.edBehavior")}</SectionTitle>
-                <Row title={t("settings.edWordWrap")} description={t("settings.edWordWrapDesc")}>
-                  <Toggle checked={settings.wordWrap} onChange={(v) => onChange({ wordWrap: v })} />
-                </Row>
-                <Row title={t("settings.edLineNums")} description={t("settings.edLineNumsDesc")}>
-                  <Toggle checked={settings.showLineNumbers} onChange={(v) => onChange({ showLineNumbers: v })} />
-                </Row>
-                <Row title={t("settings.edTabSize")} description={t("settings.edTabSizeDesc")}>
-                  <div className="flex shrink-0 overflow-hidden rounded-md border border-(--border)">
-                    {[2, 4, 8].map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => onChange({ tabSize: n })}
-                        className={`px-3 py-1 text-[11.5px] transition ${
-                          settings.tabSize === n
-                            ? "bg-(--fill-3) text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-(--fill-2)"
-                        }`}
-                      >
-                        {n}
-                      </button>
-                //     ))} 
-                //   </div>
-                // </Row>
+            {section === "mcp" && (
+              <div>
+                <SectionTitle>{t("settings.mcpTitle")}</SectionTitle>
+                <p className="pb-2 text-[11px] leading-4 text-[var(--text-muted)]">
+                  {t("settings.mcpDesc")}
+                </p>
+                  <div className="flex flex-col gap-2 pb-2">
+                    {/* Auto-discovery: pick up servers the user already configured
+                        in Claude Desktop / Cursor / VS Code / Windsurf / .mcp.json. */}
+                    <div className="rounded-md bg-(--fill-1) px-2.5 py-2">
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12px] font-medium text-[var(--text-primary)]">
+                            {t("settings.mcpImportTitle")}
+                          </p>
+                          <p className="text-[10.5px] leading-4 text-[var(--text-muted)]">
+                            {t("settings.mcpImportDesc")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void scanForMcpServers()}
+                          disabled={mcpScanBusy}
+                          className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {mcpScanBusy ? t("settings.mcpScanning") : t("settings.mcpScan")}
+                        </button>
+                      </div>
+
+                      {mcpDiscovered !== null && mcpDiscovered.length > 0 && (
+                        <div className="mt-2 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] text-[var(--text-faint)]">
+                              {t("settings.mcpFound", { count: mcpDiscovered.length })}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={importAllDiscovered}
+                              className="rounded-md bg-(--fill-1) px-2.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                            >
+                              {t("settings.mcpImportAll")}
+                            </button>
+                          </div>
+                          {mcpDiscovered.map((d, i) => {
+                            const fp = serverFingerprint(d.server);
+                            const already = mcpServers.some((s) => serverFingerprint(s) === fp);
+                            const done = already || mcpImported.includes(fp);
+                            return (
+                              <div
+                                key={`${d.path}:${d.name}:${i}`}
+                                className="flex items-center gap-2 rounded-md bg-(--bg-elevated) px-2 py-1.5"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                                      {d.name}
+                                    </span>
+                                    <span className="shrink-0 rounded bg-(--fill-2) px-1 py-px text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
+                                      {d.server.transport}
+                                    </span>
+                                  </div>
+                                  <div className="truncate text-[10px] text-[var(--text-faint)]">
+                                    {describeServer(d.server)}
+                                  </div>
+                                  <div className="truncate text-[9.5px] text-[var(--text-faint)]">
+                                    {t("settings.mcpFrom", { app: d.app })}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => importDiscoveredServer(d)}
+                                  disabled={done}
+                                  className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-40"
+                                >
+                                  {done ? t("settings.mcpAdded") : t("settings.mcpImport")}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {mcpServers.length === 0 && (
+                      <p className="text-[11px] leading-4 text-[var(--text-muted)]">
+                        {t("settings.mcpEmpty")}
+                      </p>
+                    )}
+                    {mcpServers.map((s) => (
+                      <div key={s.id} className="flex items-center gap-2 rounded-md bg-(--fill-1) px-2.5 py-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleMcpServer(s.id)}
+                          title={s.enabled ? t("settings.mcpDisable") : t("settings.mcpEnable")}
+                          className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
+                            s.enabled ? "bg-(--accent)" : "bg-(--fill-3)"
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${
+                              s.enabled ? "left-[14px]" : "left-0.5"
+                            }`}
+                          />
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`truncate text-[12px] font-medium ${s.enabled ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}>
+                              {s.name}
+                            </span>
+                            <span className="shrink-0 rounded bg-(--fill-2) px-1 py-px text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
+                              {s.transport}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-[var(--text-faint)]">{describeServer(s)}</div>
+                          {mcpTest[s.id] && (
+                            <div className={`truncate text-[10px] ${mcpTest[s.id].startsWith("✕") ? "text-[var(--danger)]" : "text-[var(--success)]"}`}>
+                              {mcpTest[s.id]}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void testMcpServer(s)}
+                          title={t("settings.mcpTestTitle")}
+                          className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                        >
+                          {t("settings.mcpTest")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeMcpServer(s.id)}
+                          aria-label={t("settings.mcpRemove", { name: s.name })}
+                          className="shrink-0 rounded p-1 text-[var(--text-muted)] transition hover:bg-red-500/10 hover:text-[var(--danger)]"
+                        >
+                          <IoClose size={11} />
+                        </button>
+                      </div>
+                    ))}
+                    <SectionTitle>{t("settings.mcpAddManual")}</SectionTitle>
+                    {/* Transport picker */}
+                    <div className="flex items-center gap-1 self-start rounded-md bg-(--fill-1) p-0.5">
+                      {(["http", "stdio"] as const).map((tr) => (
+                        <button
+                          key={tr}
+                          type="button"
+                          onClick={() => setMcpTransport(tr)}
+                          className={`rounded px-2.5 py-1 text-[11px] transition ${
+                            mcpTransport === tr
+                              ? "bg-(--fill-2) text-[var(--text-primary)]"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {tr === "http" ? t("settings.mcpHttp") : t("settings.mcpStdio")}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={mcpName}
+                      onChange={(e) => setMcpName(e.target.value)}
+                      placeholder={t("settings.mcpNamePh")}
+                      spellCheck={false}
+                      className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                    />
+                    {mcpTransport === "http" ? (
+                      <>
+                        <input
+                          type="text"
+                          value={mcpUrl}
+                          onChange={(e) => setMcpUrl(e.target.value)}
+                          placeholder={t("settings.mcpUrlPh")}
+                          spellCheck={false}
+                          className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                        />
+                        <input
+                          type="text"
+                          value={mcpHeaders}
+                          onChange={(e) => setMcpHeaders(e.target.value)}
+                           placeholder={t("settings.mcpHeadersPh")}
+                          spellCheck={false}
+                          className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={mcpCommand}
+                            onChange={(e) => setMcpCommand(e.target.value)}
+                            placeholder={t("settings.mcpCmdPh")}
+                            spellCheck={false}
+                            className="min-w-0 flex-1 rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                          />
+                          <input
+                            type="text"
+                            value={mcpArgs}
+                            onChange={(e) => setMcpArgs(e.target.value)}
+                             placeholder={t("settings.mcpArgsPh")}
+                            spellCheck={false}
+                            className="min-w-0 flex-[1.6] rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={mcpCwd}
+                          onChange={(e) => setMcpCwd(e.target.value)}
+                           placeholder={t("settings.mcpCwdPh")}
+                          spellCheck={false}
+                          className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                        />
+                        <input
+                          type="text"
+                          value={mcpEnv}
+                          onChange={(e) => setMcpEnv(e.target.value)}
+                           placeholder={t("settings.mcpEnvPh")}
+                          spellCheck={false}
+                          className="w-full rounded-md border border-transparent bg-(--fill-1) px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                        />
+                      </>
+                    )}
+                    {mcpError && (
+                      <p className="text-[10.5px] leading-4 text-[var(--danger)]">{mcpError}</p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={addMcpServer}
+                      disabled={!mcpName.trim()}
+                      className="self-start rounded-md bg-(--fill-1) px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {t("settings.mcpAdd")}
+                    </button>
+                  </div>
               </div>
             )}
-            // same with this. deprecated
-            {/* {section === "files" && (
+            {section === "editor" && (
+              <div>
+                {/* <SectionTitle>{t("settings.mediaExport")}</SectionTitle> */}
+                <Row title={t("settings.mediaCrf")} description={t("settings.mediaCrfDesc")}>
+                  <Slider
+                    value={settings.mediaVideoCrf ?? 20}
+                    min={14}
+                    max={34}
+                    step={1}
+                    onChange={(v) => onChange({ mediaVideoCrf: v })}
+                  />
+                </Row>
+                <Row title={t("settings.mediaSpeed")} description={t("settings.mediaSpeedDesc")}>
+                  <select
+                    value={settings.mediaExportSpeed ?? 1}
+                    onChange={(e) => onChange({ mediaExportSpeed: Number(e.target.value) })}
+                    className="ui-select w-32"
+                  >
+                    {[0.5, 0.75, 1, 1.25, 1.5, 2].map((speed) => (
+                      <option key={speed} value={speed}>{speed}×</option>
+                    ))}
+                  </select>
+                </Row>
+                <p className="pt-2 text-[10.5px] text-[var(--text-faint)]">
+                  {t("settings.mediaNote")}
+                </p>
+              </div>
+            )}
+
+            {section === "files" && (
               <div>
                 <SectionTitle>{t("settings.filesAutoSave")}</SectionTitle>
                 <Row title={t("settings.filesAutoSaveRow")} description={t("settings.filesAutoSaveDesc")}>
@@ -1892,6 +2214,58 @@ export default function SettingsPanel({
                   </Row>
                 )}
 
+                <SectionTitle>{t("settings.filesRecent")}</SectionTitle>
+                {(
+                  [
+                    { key: "settings.filesRecentFiles", items: getRecentFiles(), clear: clearRecentFiles },
+                    { key: "settings.filesRecentFolders", items: getRecentFolders(), clear: clearRecentFolders },
+                  ] as const
+                ).map(({ key, items, clear }) => (
+                  <div key={`${key}-${recentsVersion}`} className="py-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {t(key)}
+                        <span className="ml-1.5 text-[10.5px] font-normal text-[var(--text-faint)]">
+                          {items.length}
+                        </span>
+                      </p>
+                      <button
+                        type="button"
+                        disabled={items.length === 0}
+                        onClick={() => {
+                          clear();
+                          setRecentsVersion((v) => v + 1);
+                        }}
+                        className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-40"
+                      >
+                        {t("settings.clearBtn")}
+                      </button>
+                    </div>
+                    {items.length === 0 ? (
+                      <p className="mt-1.5 text-[11px] text-[var(--text-faint)]">
+                        {t("settings.filesNone")}
+                      </p>
+                    ) : (
+                      <ul className="mt-2 flex flex-col gap-1">
+                        {items.slice(0, 4).map((item) => (
+                          <li
+                            key={item}
+                            title={item}
+                            className="truncate rounded-md bg-(--fill-1) px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                          >
+                            {item}
+                          </li>
+                        ))}
+                        {items.length > 4 && (
+                          <li className="px-2.5 text-[10px] text-[var(--text-faint)]">
+                            {t("settings.filesMore", { count: items.length - 4 })}
+                          </li>
+                        )}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+
                 <SectionTitle>{t("settings.filesPrivacy")}</SectionTitle>
                 <Row title={t("settings.filesClear")} description={t("settings.filesClearDesc")}>
                   <button
@@ -1899,6 +2273,7 @@ export default function SettingsPanel({
                     onClick={() => {
                       clearRecentFiles();
                       clearRecentFolders();
+                      setRecentsVersion((v) => v + 1);
                     }}
                     className="shrink-0 rounded-md border border-(--border-strong) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                   >
@@ -1906,53 +2281,70 @@ export default function SettingsPanel({
                   </button>
                 </Row>
               </div>
-            )} */}
+            )}
             {section === "plugins" && (
               <div>
                 <PluginsPanel inline />
               </div>
             )}
-            {/* {section === "shortcuts" && (
-              <div>
-                <SectionTitle>{t("settings.kbTitle")}</SectionTitle>
-                <div className="overflow-hidden rounded-lg border border-(--border)">
-                  {SHORTCUTS.map(([keys, label, labelKey], i) => (
-                    <div
-                      key={keys}
-                      className={`flex items-center justify-between px-3 py-2 ${i % 2 === 0 ? "bg-(--fill-1)" : ""}`}
-                    >
-                      <span className="text-[12px] text-[var(--text-secondary)]">{t(labelKey) || label}</span>
-                      <span className="kbd">{keys}</span>
+            {section === "shortcuts" && (() => {
+              const q = shortcutQuery.trim().toLowerCase();
+              const filtered = SHORTCUTS.filter(
+                (s) =>
+                  !q ||
+                  `${s.keys} ${s.label} ${s.labelKey ? t(s.labelKey) : ""} ${s.group}`
+                    .toLowerCase()
+                    .includes(q),
+              );
+              const groups = (["General", "Chat", "Media editor"] as const)
+                .map((group) => ({ group, items: filtered.filter((s) => s.group === group) }))
+                .filter((g) => g.items.length > 0);
+              return (
+                <div>
+                  <div className="relative mb-4">
+                    <IoSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-faint)]" />
+                    <input
+                      type="text"
+                      value={shortcutQuery}
+                      onChange={(e) => setShortcutQuery(e.target.value)}
+                      placeholder={t("settings.searchShortcuts")}
+                      spellCheck={false}
+                      aria-label={t("settings.searchShortcuts")}
+                      className="h-8 w-full rounded-md bg-(--fill-1) pl-8 pr-2.5 text-[12px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                    />
+                  </div>
+                  {groups.length === 0 && (
+                    <p className="py-8 text-center text-[11.5px] text-[var(--text-muted)]">
+                      {t("settings.noShortcutMatch")}
+                    </p>
+                  )}
+                  {groups.map(({ group, items }) => (
+                    <div key={group}>
+                      {/* <SectionTitle>{group}</SectionTitle> */}
+                            <p className = "py-3"></p>
+
+                      <div className="overflow-hidden rounded-lg border border-(--border)">
+                        {items.map((s, i) => (
+                          <div
+                            key={s.keys}
+                            className={`flex items-center justify-between gap-3 px-3 py-2.5 ${
+                              i % 2 === 0 ? "bg-(--fill-1)" : ""
+                            }`}
+                          >
+                            <span className="min-w-0 truncate text-[12px] text-[var(--text-secondary)]">
+                              {s.labelKey ? t(s.labelKey) : s.label}
+                            </span>
+                            <span className="kbd shrink-0">{s.keys}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            )} */}
+              );
+            })()}
 
                 
-            {/* {section === "terminal" && ( //since the removal of the ide the terminal settings section is useless 
-              <div>
-                <SectionTitle>{t("settings.termTypography")}</SectionTitle>
-                <Row title={t("settings.termFontSize")} description={t("settings.termFontSizeDesc")}>
-                  <Slider value={settings.terminalFontSize} min={8} max={20} step={0.5} unit="px" onChange={(v) => onChange({ terminalFontSize: v })} />
-                </Row>
-
-                <SectionTitle>{t("settings.termBuffer")}</SectionTitle>
-                <Row title={t("settings.termScrollback")} description={t("settings.termScrollbackDesc")}>
-                  <Slider value={settings.terminalScrollback} min={100} max={10000} step={100} onChange={(v) => onChange({ terminalScrollback: v })} />
-                </Row>
-
-                <SectionTitle>{t("settings.termCursor")}</SectionTitle>
-                <Row title={t("settings.termBlink")} description={t("settings.termBlinkDesc")}>
-                  <Toggle checked={settings.terminalCursorBlink} onChange={(v) => onChange({ terminalCursorBlink: v })} />
-                </Row>
-
-                <p className="pt-2 text-[10.5px] text-[var(--text-faint)]">
-                  {t("settings.termNote")}
-                </p>
-              </div>
-            )} */}
-
             {section === "dashboard" && (
               <div>
                 <SectionTitle>{t("settings.dashToday")}</SectionTitle>
@@ -1977,16 +2369,16 @@ export default function SettingsPanel({
                   ))}
                 </div>
 
-                <div className="mt-3 flex items-baseline justify-between rounded-lg bg-(--fill-1) px-3 py-2.5">
-                  <div>
-                    <p className="text-[15px] uppercase tracking-wide text-[var(--text-faint)]"> 
-                      {t("settings.dashTotalTokens")} ~
+                <div className="mt-3 flex items-center justify-between gap-4 rounded-lg bg-(--fill-1) px-3.5 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-wide text-[var(--text-faint)]">
+                      {t("settings.dashTotalTokens")}
                     </p>
                     <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                       {t("settings.dashTotalDesc")}
                     </p>
                   </div>
-                  <p className="text-[15px] font-semibold tabular-nums text-[var(--text-primary)]">
+                  <p className="shrink-0 text-[16px] font-semibold tabular-nums text-[var(--text-primary)]">
                     {formatTokens(usageSnapshot.totalTokens)}
                   </p>
                 </div>
@@ -2114,14 +2506,21 @@ export default function SettingsPanel({
                     {usageSnapshot.recent.slice(0, 8).map((r, i) => (
                       <div
                         key={`${r.at}-${i}`}
-                        className="flex items-center justify-between  px-3 py-1.5 text-[11px] border"
+                        className="flex items-center justify-between gap-3 rounded-md border border-(--border) px-3 py-2 text-[11px]"
                       >
-                        <span className="min-w-0 truncate text-[var(--text-primary)]">
-                          {r.provider} · {r.model}
-                        </span>
-                        <span className="ml-3 shrink-0 tabular-nums text-[var(--success)]">
-                          {new Date(r.at).toLocaleTimeString()} | Input:{formatTokens(r.input)} | Output:{formatTokens(r.output)}
-                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-[11.5px] text-[var(--text-primary)]">
+                            {r.provider} · {r.model}
+                          </p>
+                          <p className="mt-0.5 text-[9.5px] text-[var(--text-faint)]">
+                            {new Date(r.at).toLocaleString()}
+                          </p>
+                        </div>
+                        <p className="shrink-0 text-right tabular-nums text-[var(--text-secondary)]">
+                          <span className="text-[var(--success)]">↑ {formatTokens(r.input)}</span>
+                          {" · "}
+                          <span className="text-(--accent)">↓ {formatTokens(r.output)}</span>
+                        </p>
                       </div>
                     ))}
                   </div>
@@ -2188,6 +2587,36 @@ export default function SettingsPanel({
                     {t("settings.clearBtn")}
                   </button>
                 </Row>
+                <Row title={t("settings.dataClearOverlay")} description={t("settings.dataClearOverlayDesc")}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        localStorage.removeItem("struct.replyOverlay");
+                      } catch {
+                        /* storage unavailable */
+                      }
+                    }}
+                    className="shrink-0 rounded-md px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                  >
+                    {t("settings.resetBtn")}
+                  </button>
+                </Row>
+                <Row title={t("settings.dataResetRating")} description={t("settings.dataResetRatingDesc")}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        localStorage.removeItem("rateUsTimestamp");
+                      } catch {
+                        /* storage unavailable */
+                      }
+                    }}
+                    className="shrink-0 rounded-md px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                  >
+                    {t("settings.resetBtn")}
+                  </button>
+                </Row>
 
                 <p className="pt-2 text-[10.5px] text-[var(--text-faint)]">
                   {signedIn
@@ -2239,58 +2668,59 @@ export default function SettingsPanel({
 
             {section === "about" && (
               <div>
-                <div className="flex items-center gap-3 py-2">
-                  <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-lg border border-(--border) bg-(--fill-1)">
+                <div className="flex items-center gap-3 rounded-lg  bg-(--fill-0) p-4">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-(--border) bg-(--fill-1)">
                     <img src={appIcon} alt="Struct logo" className="h-full w-full object-contain" />
                   </div>
-                  <div>
-                    <p className="text-[13px] font-medium text-[var(--text-primary)]">Struct</p>
-                    <p className="text-[11px] text-[var(--text-muted)]">v1.18.0</p>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[14px] font-medium text-[var(--text-primary)]">Struct</p>
+                    <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                      v1.19.0 · {window.neoDesktop ? t("settings.runtimeDesktop") : t("settings.runtimeWeb")}
+                    </p>
                   </div>
+                  <span className="shrink-0 rounded-full bg-(--fill-2) px-2 py-0.5 text-[9.5px] uppercase tracking-[0.08em] text-[var(--text-faint)]">
+                    {t("settings.aboutTagline")}
+                  </span>
                 </div>
 
-                {/* <SectionTitle></SectionTitle> */}
+                <SectionTitle>{t("settings.updates")}</SectionTitle>
+                <Row title={t("settings.autoUpdate")} description={t("settings.autoUpdateDesc")}>
+                  <Toggle
+                    checked={settings.autoUpdateCheck !== false}
+                    onChange={(v) => onChange({ autoUpdateCheck: v })}
+                  />
+                </Row>
+
+                <SectionTitle>{t("settings.aboutDiagnostics")}</SectionTitle>
+                <Row title={t("settings.aboutPlatform")} description={t("settings.aboutPlatformDesc")}>
+                  <span className="rounded-md bg-(--fill-1) px-2 py-1 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                    {navigator.platform || t("settings.unknown")}
+                  </span>
+                </Row>
+                <Row title={t("settings.aboutCopyDiag")} description={t("settings.aboutCopyDiagDesc")}>
+                  <button
+                    type="button"
+                    onClick={() => void copyDiagnostics()}
+                    className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                  >
+                    {diagCopied ? t("settings.copied") : t("settings.copyBtn")}
+                  </button>
+                </Row>
+{/* 
+                <SectionTitle>{t("settings.aboutRelease")}</SectionTitle>
                 <p className="text-[11.5px] leading-5 text-[var(--text-secondary)]">
-                 
-                </p>
-                <p className = "text-[11.5px] leading-5 text-[var(--text-secondary)]">
                   {t("settings.aboutBetaNotice")}
-                </p>
-                <span>
-                  
-                 <div ref={creditInfoRef} className="relative items-center">
-              <button
-                type="button"
-                className="inline-flex items-center text-[var(--text-faint)] transition hover:text-blue-500  rounded-2xl"
-                onClick={() => setCreditInfoOpen((v) => !v)}
-              >
-                <p className = "text-[12.5px] my-2 bg-(--fill-0) rounded-lg text-black-500 hover:bg-(--fill-3)">
-                Credits</p>
-              </button>
-
-              {creditInfoOpen && (
-                <div className=" relative z-50 mx-0 my-5 mb-0 w-50 rounded-lg bg-[var(--bg-elevated)] p-4 text-left">
-                  <p className="text-xs font-medium text-[var(--text-primary)]">
-                    Credits opensource tools bundled inside Struct
-                  </p>
-
-          
-                    <a
-                      href="https://github.com/tashfeenahmed/freellmapi"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[var(--text-primary)] hover:text-blue-500 text-[11.5px] underline"
-                    >
-                      FreeLLMapi
-                    </a>
-                  
-
-          
-                </div>
-              )}
-            </div>
-          
-                </span>
+                </p> */}
+              <p className = "py-4">Credits to</p>
+                <a
+                  href="https://github.com/tashfeenahmed/freellmapi"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between rounded-md border border-(--border) px-3 py-2 text-[12px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                >
+                  FreeLLMAPI local model router bundled in the Struct itself
+                  <IoOpenOutline size={11} />
+                </a>
                 <SectionTitle>{t("settings.aboutLinks")}</SectionTitle>
                 <div className="flex flex-col gap-1">
                   {[
@@ -2302,7 +2732,7 @@ export default function SettingsPanel({
                       href={href}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex w-35 items-center justify-between rounded-md border border-(--border) px-3 py-2 text-[12px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
+                      className="flex items-center justify-between rounded-md border border-(--border) px-3 py-2 text-[12px] text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
                     >
                       {label}
                       <IoOpenOutline size={10} />
@@ -2315,7 +2745,7 @@ export default function SettingsPanel({
             </div>
           </div>
           {/* Footer */}
-          <footer className="flex h-10 shrink-0 items-center justify-between border-t border-(--border) px-4">
+          <footer className="flex h-11 shrink-0 items-center justify-between border-t border-(--border) px-6">
             <span className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-faint)]">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               {t("settings.changesInstant")}

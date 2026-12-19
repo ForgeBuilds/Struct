@@ -2,6 +2,7 @@
  * no longer competes with the settings panel for attention. */
 
 import { useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { signInWithOAuth, signInWithEmail, signUpWithEmail, resetPassword, refreshEnabledProviders, checkSupabaseHealth, onAuthError, getLastAuthError, clearLastAuthError, AUTH_ERROR_EVENT } from "../lib/auth";
 import { listen } from "../native";
 import { IoClose, IoLogoGithub, IoEye, IoEyeOff } from "react-icons/io5";
@@ -22,33 +23,37 @@ function ModalOverlay({ open, onClose, children }: { open: boolean; onClose: () 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
-  return (
+  // Portal to <body>: the settings panel animates with a transform, which would
+  // otherwise become this fixed overlay's containing block and clip it inside
+  // the panel.
+  return createPortal(
     <div
-      className="dialog-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-8"
+      className="dialog-backdrop fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4 sm:p-8"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Sign in or create an account"
     >
       <div
-        className="panel-in relative w-full max-w-[420px] rounded-2xl border-2 border-(--border-strong) bg-(--bg-panel) p-8"
+        className="panel-in relative max-h-[90vh] w-full max-w-[420px] overflow-y-auto rounded-2xl border-2 border-(--border-strong) bg-(--bg-panel) p-6 sm:p-8"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-6 top-6 rounded-lg p-2 text-(--text-muted) transition hover:text-[var(--text-primary)]"
+          className="absolute right-4 top-4 rounded-lg p-2 text-(--text-muted) transition hover:text-[var(--text-primary)]"
           aria-label="Close"
         >
           <IoClose size={22} />
         </button>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

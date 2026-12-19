@@ -8,6 +8,7 @@
 //also cant assure you this will always stay opensource
 //       last modified : 10/10/26
 import { lazy, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "./i18n";
 import ChatHistorySidebar from "../components/ChatHistorySidebar.tsx";
 import InfoPanel from "../components/InfoPanel";
@@ -418,11 +419,8 @@ export default function App() {
 
   // One background check on startup so the banner shows up on its own —
   // the user should not have to go looking in the Help menu for it.
-  // Deferred a microtask so the check never sets state synchronously inside
-  // the effect body (matching how ProblemsPanel kicks off its first scan).
-  useEffect(() => {
-    void Promise.resolve().then(() => runUpdateCheck(false));
-  }, [runUpdateCheck]);
+  // Gated on the "Check for updates automatically" preference and deferred
+  // until settings are restored (see the uiSettings effect below).
 
   /** Hide the banner and remember the version, so this release does not
    *  prompt again until a newer one is published. */
@@ -469,11 +467,6 @@ export default function App() {
     id: string;
     resolve: (answer: QnaAnswer | null) => void;
   } | null>(null);
-  // Cap the number of tool-executing rounds to avoid runaway loops. Rounds
-  // where the model only streams prose (no tool calls) don't count. When the
-  // cap is reached mid-task, the run gets a fresh budget (checkpoint) up to
-  // MAX_CHECKPOINTS times while it keeps making progress.
-  const MAX_TOOL_ROUNDS = 75;
   const MAX_CHECKPOINTS = 2;
 
   // Keep greetings lightweight, but leave tools enabled for every substantive
@@ -572,6 +565,11 @@ export default function App() {
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
   const [activeEditorPath, setActiveEditorPath] = useState<string | null>(null);
   const [mainView, setMainView] = useState<"chat" | "browser" | "media">("chat");
+  // Chat / Browser / Editor switcher dropdown (portalled, so no stacking or
+  // clipping issues from the header layout).
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [viewMenuPos, setViewMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [browserTabs, setBrowserTabs] = useState<BrowserPreviewTab[]>([]);
   const [activeBrowserTabId, setActiveBrowserTabId] = useState<string | null>(null);
   /** Generative edit of the open editor image: snapshot → cloud model →
@@ -655,6 +653,23 @@ export default function App() {
       }),
     [],
   );
+  // Close the view dropdown on scroll/resize/Escape so it never detaches
+  // from its button (it is fixed-positioned under the header).
+  useEffect(() => {
+    if (!viewMenuOpen) return;
+    const close = () => setViewMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [viewMenuOpen]);
   const [dismissedReplyIdx, setDismissedReplyIdx] = useState<number | null>(null);
   // Agent-reply overlay geometry: null = anchored default above the dock.
   // Draggable by its header, resizable from the corner grip, persisted.
@@ -757,6 +772,11 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Which section of the settings panel was requested (null = default). */
   const [settingsSection, setSettingsSection] = useState<SectionId | null>(null);
+  // Cap the number of tool-executing rounds to avoid runaway loops. Rounds
+  // where the model only streams prose (no tool calls) don't count. When the
+  // cap is reached mid-task, the run gets a fresh budget (checkpoint) up to
+  // MAX_CHECKPOINTS times while it keeps making progress.
+  const MAX_TOOL_ROUNDS = Math.max(10, Math.min(200, uiSettings.agentMaxToolRounds ?? 75));
   const [, setRecentFiles] = useState<string[]>([]);
   const [recentFolders, setRecentFolders] = useState<string[]>([]);
 
@@ -1228,6 +1248,19 @@ export default function App() {
     return () => clearTimeout(t);
   }, [uiSettings, restored]);
 
+  // Startup update check, once the saved preferences have loaded and only
+  // when automatic update checks are enabled (Settings → About → Updates).
+  useEffect(() => {
+    if (!restored || !uiSettings.autoUpdateCheck) return;
+    void Promise.resolve().then(() => runUpdateCheck(false));
+  }, [restored, uiSettings.autoUpdateCheck, runUpdateCheck]);
+
+  // Keep the composer's output-token budget in sync with the default effort
+  // preference even before the user touches the effort menu.
+  useEffect(() => {
+    effortTokensRef.current = outputTokensForEffort(uiSettings.defaultEffort);
+  }, [uiSettings.defaultEffort]);
+
   /** Merge a patch into UI settings (Settings tab writes here). */
   const updateUiSettings = (patch: Partial<UiSettings>) => {
     if (patch.language !== undefined && Object.keys(patch).length === 1) {
@@ -1566,7 +1599,7 @@ export default function App() {
         audio: audioBase64,
         mimeType: audio.type || "audio/wav",
         filename: "dictation.wav",
-        language: speechLanguage(),
+        language: speechLanguage(uiSettings.speechLanguage),
       });
       return result?.text ?? "";
     } catch (error) {
@@ -3423,44 +3456,70 @@ const handleAnimationComplete = () => {
                 </button>
               </div>
             )}
-              <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-(--fill-1) p-0.5">
+              <div className="relative shrink-0">
                 <button
+                  ref={viewBtnRef}
                   type="button"
-                  onClick={() => setMainView("chat")}
-                  aria-pressed={mainView === "chat"}
-                  className={`rounded px-2 py-1 text-[10.5px] transition ${
-                    mainView === "chat"
-                      ? "bg-(--fill-2) text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
+                  aria-haspopup="menu"
+                  aria-expanded={viewMenuOpen}
+                  onClick={() => {
+                    if (viewMenuOpen) {
+                      setViewMenuOpen(false);
+                      return;
+                    }
+                    const rect = viewBtnRef.current?.getBoundingClientRect();
+                    if (rect) {
+                      const w = 168;
+                      setViewMenuPos({
+                        top: rect.bottom + 6,
+                        left: Math.max(8, Math.min(rect.left, window.innerWidth - w - 8)),
+                      });
+                    }
+                    setViewMenuOpen(true);
+                  }}
+                  className="flex items-center gap-1 rounded bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                 >
-                  Chat
+                  {mainView === "chat" ? "Chat" : mainView === "browser" ? "Browser" : "Editor"}
+                  <span aria-hidden className="text-[8px] opacity-60">▼</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setMainView("browser")}
-                  aria-pressed={mainView === "browser"}
-                  className={`rounded px-2 py-1 text-[10.5px] transition ${
-                    mainView === "browser"
-                      ? "bg-(--fill-2) text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  Browser{browserTabs.length ? ` · ${browserTabs.length}` : ""}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mainView === "media"}
-                  onClick={() => setMainView("media")}
-                  title="Media editor"
-                  className={`rounded px-2 py-1 text-[10.5px] transition ${
-                    mainView === "media"
-                      ? "bg-(--fill-2) text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  Media
-                </button>
+                {viewMenuOpen &&
+                  viewMenuPos &&
+                  createPortal(
+                    <>
+                      <div className="fixed inset-0 z-[190]" onClick={() => setViewMenuOpen(false)} />
+                      <div
+                        role="menu"
+                        aria-label="Switch view"
+                        style={{ top: viewMenuPos.top, left: viewMenuPos.left }}
+                        className="fixed z-[200] w-42 rounded-md bg-[var(--bg-elevated)] p-1 shadow-xl ring-1 ring-white/10"
+                      >
+                        {(
+                          [
+                            ["chat", "Chat"],
+                            ["browser", browserTabs.length ? `Browser · ${browserTabs.length}` : "Browser"],
+                            ["media", "Editor"],
+                          ] as Array<["chat" | "browser" | "media", string]>
+                        ).map(([view, label]) => (
+                          <button
+                            key={view}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMainView(view);
+                              setViewMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center gap-2 rounded-[3px] px-2 py-[5px] text-left text-[12px] transition-colors hover:bg-(--fill-1) ${
+                              mainView === view ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            <span className={`h-1.5 w-1.5 rounded-full ${mainView === view ? "bg-(--accent)" : "bg-transparent"}`} />
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </>,
+                    document.body,
+                  )}
               </div>
               <button
                 type="button"
@@ -3491,7 +3550,8 @@ const handleAnimationComplete = () => {
               )}
               {/* Context-window usage — lives with the chat (it used to be a
                   dropdown inside the top-menu provider pill) and ticks up live
-                  while a reply streams. */}
+                  while a reply streams. Can be hidden in Settings → Chat. */}
+              {uiSettings.showContextBadge !== false && (
               <div className="ml-auto flex shrink-0 items-center pl-4">
                 <button
                   type="button"
@@ -3526,6 +3586,7 @@ const handleAnimationComplete = () => {
                 </button>
 
               </div>
+              )}
             </div>
 
             {/* Editor stays mounted (hidden) across view switches so an
@@ -3534,6 +3595,8 @@ const handleAnimationComplete = () => {
             <div className={mainView === "media" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               <MediaEditor
               visible={mainView === "media"}
+              defaultVideoCrf={uiSettings.mediaVideoCrf}
+              defaultExportSpeed={uiSettings.mediaExportSpeed}
               onAiEdit={(prompt) => aiEditOpenMedia(prompt)}
               onAiGenerate={(kind, prompt) => generateOpenMedia({ kind, prompt }).then((r) => r.path ?? "")}
             />
@@ -3656,7 +3719,7 @@ const handleAnimationComplete = () => {
                   </div>
                 </div>
               ) : (
-                <div className="mx-auto w-full max-w-3xl px-6 py-10">
+                <div className="chat-column mx-auto w-full max-w-3xl px-6 py-10">
                   <div className="space-y-8">
                     {messages.map((msg, index) => (
                       <div key={index} className="msg-in">
@@ -3716,7 +3779,7 @@ const handleAnimationComplete = () => {
                                 </div>
                               )}
                               {msg.content.trim().length > 0 && (
-                                <div className="whitespace-pre-wrap text-balance rounded-2xl bg-(--fill-2) px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] shadow-xs">
+                                <div className="whitespace-pre-wrap text-balance rounded-2xl bg-(--fill-2) px-4 py-2.5 text-[length:var(--chat-font-size,14px)] leading-[var(--chat-line-height,1.6)] text-[var(--text-primary)] shadow-xs">
                                   {msg.content}
                                 </div>
                               )}
@@ -3757,7 +3820,7 @@ const handleAnimationComplete = () => {
                                 {labelForMessage(msg)}
                               </span>
                             </div>
-                            <div className="text-[14px] leading-[1.75] text-[var(--text-primary)]">
+                            <div className="text-[length:var(--chat-font-size,14px)] leading-[var(--chat-line-height,1.6)] text-[var(--text-primary)]">
                               <Markdown content={msg.content} />
                               
                               {isLoading && index === messages.length - 1 && (
@@ -3812,7 +3875,7 @@ const handleAnimationComplete = () => {
                 media-aware placeholder). Hidden only in Browser view. */}
             {mainView !== "browser" && (
             <div className="relative z-20 shrink-0 px-5 pb-3 pt-2">
-              <div ref={replyHostRef} className="relative mx-auto w-full max-w-3xl">
+              <div ref={replyHostRef} className="chat-column relative mx-auto w-full max-w-3xl">
                       {/* Agent reply peek while in the Media editor: latest
                           assistant message + recent tool activity, floating
                           above the dock so the canvas stays unobstructed.
@@ -4017,7 +4080,9 @@ const handleAnimationComplete = () => {
                   models={promptModels}
                   defaultModel={`${settings.provider}:${settings.model}`}
                   onModelChange={handlePromptModelChange}
-                  defaultEffort="Medium"
+                  defaultEffort={uiSettings.defaultEffort || "Medium"}
+                  ctrlEnterToSend={uiSettings.enterToSend === false}
+                  maxInputHeight={uiSettings.composerMaxHeight}
                   className="w-full"
                 />
                 <div className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-[var(--text-faint)]">

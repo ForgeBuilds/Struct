@@ -235,7 +235,7 @@ export default function ChatHistorySidebar({
     {isOpen && <button onClick={onClose} className="absolute inset-y-0 left-14 z-30 bg-black/30 xl:hidden" style={{ right: 0 }} />}
     <aside
       className={`glass-panel shrink-0 overflow-hidden transition-[width] duration-150 ease-out ${
-        isOpen ? "w-[320px] max-xl:absolute max-xl:inset-y-0 max-xl:left-14 max-xl:z-40 max-xl:max-w-[calc(100vw-7rem)]" : "w-0"
+        isOpen ? "w-[var(--history-sidebar-width,320px)] max-xl:absolute max-xl:inset-y-0 max-xl:left-14 max-xl:z-40 max-xl:max-w-[calc(100vw-7rem)]" : "w-0"
       }`}
     >
       {isOpen && (

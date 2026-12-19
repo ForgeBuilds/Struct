@@ -34,6 +34,37 @@ export interface UiSettings {
 
   /** Translucent, blurred surfaces (dialogs, dropdowns, sidebar). */
   glass: boolean;
+
+  /** Disable non-essential animation and transitions. */
+  reduceMotion: boolean;
+  /** Interface font stack. */
+  uiFont: "system" | "rounded" | "serif" | "mono";
+  /** Chat message text size in px. */
+  chatFontSize: number;
+  /** Chat message line-height multiplier. */
+  chatLineHeight: number;
+  /** Chat column width. */
+  chatWidth: "compact" | "default" | "wide";
+  /** Chat history sidebar width in px. */
+  historySidebarWidth: number;
+  /** Max height of the composer textarea before it scrolls, in px. */
+  composerMaxHeight: number;
+  /** Max tool-executing rounds per agent turn (checkpoints extend it). */
+  agentMaxToolRounds: number;
+  /** Enter sends the message; off = Ctrl/Cmd+Enter sends, Enter makes a newline. */
+  enterToSend: boolean;
+  /** Default reasoning effort shown in the composer. */
+  defaultEffort: string;
+  /** Show the context-window badge in the context strip. */
+  showContextBadge: boolean;
+  /** Dictation / transcription language hint ("" = follow the system). */
+  speechLanguage: string;
+  /** Check GitHub releases for updates when the app launches. */
+  autoUpdateCheck: boolean;
+  /** Default x264 CRF when a video opens in the media editor (14–34). */
+  mediaVideoCrf: number;
+  /** Default export speed when a video opens in the media editor (0.5–2). */
+  mediaExportSpeed: number;
 }
 
 export interface ThemePreset {
@@ -122,6 +153,21 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   terminalScrollback: 1000,
   terminalCursorBlink: true,
   glass: true,
+  reduceMotion: false,
+  uiFont: "system",
+  chatFontSize: 14,
+  chatLineHeight: 1.6,
+  chatWidth: "default",
+  historySidebarWidth: 320,
+  composerMaxHeight: 160,
+  agentMaxToolRounds: 75,
+  enterToSend: true,
+  defaultEffort: "Medium",
+  showContextBadge: true,
+  speechLanguage: "",
+  autoUpdateCheck: true,
+  mediaVideoCrf: 20,
+  mediaExportSpeed: 1,
 };
 
 
@@ -187,6 +233,51 @@ export async function loadUiSettings(): Promise<UiSettings> {
     if (typeof merged.language !== "string" || !LANGUAGE_OPTIONS.includes(merged.language as (typeof LANGUAGE_OPTIONS)[number])) {
       merged.language = DEFAULT_UI_SETTINGS.language;
     }
+    if (typeof merged.reduceMotion !== "boolean") merged.reduceMotion = DEFAULT_UI_SETTINGS.reduceMotion;
+    if (!["system", "rounded", "serif", "mono"].includes(merged.uiFont)) {
+      merged.uiFont = DEFAULT_UI_SETTINGS.uiFont;
+    }
+    if (!Number.isFinite(merged.chatFontSize)) merged.chatFontSize = DEFAULT_UI_SETTINGS.chatFontSize;
+    merged.chatFontSize = Math.max(12, Math.min(18, merged.chatFontSize));
+    if (!Number.isFinite(merged.chatLineHeight)) {
+      merged.chatLineHeight = DEFAULT_UI_SETTINGS.chatLineHeight;
+    }
+    merged.chatLineHeight = Math.max(1.3, Math.min(2.2, merged.chatLineHeight));
+    if (!["compact", "default", "wide"].includes(merged.chatWidth)) {
+      merged.chatWidth = DEFAULT_UI_SETTINGS.chatWidth;
+    }
+    if (!Number.isFinite(merged.historySidebarWidth)) {
+      merged.historySidebarWidth = DEFAULT_UI_SETTINGS.historySidebarWidth;
+    }
+    merged.historySidebarWidth = Math.max(240, Math.min(480, merged.historySidebarWidth));
+    if (!Number.isFinite(merged.composerMaxHeight)) {
+      merged.composerMaxHeight = DEFAULT_UI_SETTINGS.composerMaxHeight;
+    }
+    merged.composerMaxHeight = Math.max(96, Math.min(320, Math.round(merged.composerMaxHeight)));
+    if (!Number.isFinite(merged.agentMaxToolRounds)) {
+      merged.agentMaxToolRounds = DEFAULT_UI_SETTINGS.agentMaxToolRounds;
+    }
+    merged.agentMaxToolRounds = Math.max(
+      10,
+      Math.min(200, Math.round(merged.agentMaxToolRounds)),
+    );
+    if (typeof merged.enterToSend !== "boolean") merged.enterToSend = DEFAULT_UI_SETTINGS.enterToSend;
+    if (typeof merged.defaultEffort !== "string" || !merged.defaultEffort) {
+      merged.defaultEffort = DEFAULT_UI_SETTINGS.defaultEffort;
+    }
+    if (typeof merged.showContextBadge !== "boolean") {
+      merged.showContextBadge = DEFAULT_UI_SETTINGS.showContextBadge;
+    }
+    if (typeof merged.speechLanguage !== "string") {
+      merged.speechLanguage = DEFAULT_UI_SETTINGS.speechLanguage;
+    }
+    if (typeof merged.autoUpdateCheck !== "boolean") {
+      merged.autoUpdateCheck = DEFAULT_UI_SETTINGS.autoUpdateCheck;
+    }
+    if (!Number.isFinite(merged.mediaVideoCrf)) merged.mediaVideoCrf = DEFAULT_UI_SETTINGS.mediaVideoCrf;
+    merged.mediaVideoCrf = Math.max(14, Math.min(34, Math.round(merged.mediaVideoCrf)));
+    if (!Number.isFinite(merged.mediaExportSpeed)) merged.mediaExportSpeed = DEFAULT_UI_SETTINGS.mediaExportSpeed;
+    merged.mediaExportSpeed = Math.max(0.5, Math.min(2, merged.mediaExportSpeed));
     return merged;
   } catch {
     return DEFAULT_UI_SETTINGS;
@@ -433,6 +524,26 @@ export function applyUiSettings(s: UiSettings, date = new Date()): void {
     document.documentElement.style.setProperty(k, v);
   }
   document.documentElement.dataset.glass = s.glass ? "1" : "0";
+  document.documentElement.dataset.reduceMotion = s.reduceMotion ? "1" : "0";
+  document.documentElement.dataset.uiFont =
+    s.uiFont === "rounded" || s.uiFont === "serif" || s.uiFont === "mono" ? s.uiFont : "system";
+  document.documentElement.dataset.chatWidth =
+    s.chatWidth === "compact" || s.chatWidth === "wide" ? s.chatWidth : "default";
+  const chatSize = Number(s.chatFontSize);
+  document.documentElement.style.setProperty(
+    "--chat-font-size",
+    `${Number.isFinite(chatSize) ? Math.max(12, Math.min(18, chatSize)) : 14}px`,
+  );
+  const lineHeight = Number(s.chatLineHeight);
+  document.documentElement.style.setProperty(
+    "--chat-line-height",
+    `${Number.isFinite(lineHeight) ? Math.max(1.3, Math.min(2.2, lineHeight)) : 1.6}`,
+  );
+  const historyWidth = Number(s.historySidebarWidth);
+  document.documentElement.style.setProperty(
+    "--history-sidebar-width",
+    `${Number.isFinite(historyWidth) ? Math.max(240, Math.min(480, historyWidth)) : 320}px`,
+  );
   // Per-theme palette: "auto" follows the app appearance, while "light" and
   // "dark" force the seasonal surface (and its matching code tokens).
   const seasonalPalette = seasonalTheme

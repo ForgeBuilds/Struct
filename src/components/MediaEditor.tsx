@@ -450,15 +450,31 @@ const FILTER_PRESETS: Array<{ name: string; adj: Partial<ImageAdjustments> }> = 
 
 export default function MediaEditor({
   visible = true,
+  defaultVideoCrf = 20,
+  defaultExportSpeed = 1,
   onAiEdit,
   onAiGenerate,
 }: {
   visible?: boolean;
+  /** Default x264 CRF for newly opened videos (Settings → Media editor). */
+  defaultVideoCrf?: number;
+  /** Default export speed for newly opened videos. */
+  defaultExportSpeed?: number;
   /** Generative edit of the open image via a cloud image model; resolves to the saved path. */
   onAiEdit?: (prompt: string) => Promise<string>;
   /** Generate fresh media from a prompt; resolves to the saved path. */
   onAiGenerate?: (kind: "image" | "video", prompt: string) => Promise<string>;
 }) {
+  // Defaults come from Settings; a ref keeps the long-lived openPath/applyOps
+  // callbacks reading the latest values without changing their identities.
+  const defaultExportRef = useRef({
+    crf: Math.max(14, Math.min(34, Math.round(Number(defaultVideoCrf) || 20))),
+    speed: Math.max(0.5, Math.min(2, Number(defaultExportSpeed) || 1)),
+  });
+  defaultExportRef.current = {
+    crf: Math.max(14, Math.min(34, Math.round(Number(defaultVideoCrf) || 20))),
+    speed: Math.max(0.5, Math.min(2, Number(defaultExportSpeed) || 1)),
+  };
   const [doc, setDocState] = useState<MediaEditorState | null>(null);
   const [msg, setMsg] = useState<string>("");
   const [mode, setMode] = useState<ToolMode>("move");
@@ -768,7 +784,7 @@ export default function MediaEditor({
           loop: false,
           volume: 1,
           offset: { x: 0, y: 0 },
-          exportSpeed: 1,
+          exportSpeed: defaultExportRef.current.speed,
           rotation: 0,
           flipH: false,
           flipV: false,
@@ -779,7 +795,7 @@ export default function MediaEditor({
           fadeOutSecs: 0,
           reverse: false,
           exportHeight: null,
-          exportCrf: 20,
+          exportCrf: defaultExportRef.current.crf,
           muteAudio: false,
           crop: null,
           denoise: false,
@@ -1116,7 +1132,7 @@ export default function MediaEditor({
                 loop: false,
                 volume: 1,
                 offset: { x: 0, y: 0 },
-                exportSpeed: 1,
+                exportSpeed: defaultExportRef.current.speed,
                 rotation: 0,
                 flipH: false,
                 flipV: false,
@@ -1126,7 +1142,7 @@ export default function MediaEditor({
                 fadeOutSecs: 0,
                 reverse: false,
                 exportHeight: null,
-                exportCrf: 20,
+                exportCrf: defaultExportRef.current.crf,
                 muteAudio: false,
                 crop: null,
                 denoise: false,

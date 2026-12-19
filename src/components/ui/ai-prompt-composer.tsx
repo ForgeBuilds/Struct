@@ -78,6 +78,10 @@ export interface AIComposerProps {
   efforts?: string[];
   defaultEffort?: string;
   onEffortChange?: (effort: string) => void;
+  /** When true, Ctrl/Cmd+Enter sends and plain Enter inserts a newline. */
+  ctrlEnterToSend?: boolean;
+  /** Max textarea height in px before it starts scrolling. */
+  maxInputHeight?: number;
   onSend?: (text: string, detail: ComposerSendDetail) => void;
   onStop?: () => void;
   /** `kind` is "files" or "folder". Return the chosen paths to attach them. */
@@ -290,6 +294,8 @@ export default function AIComposer({
   onEffortChange,
   onSend,
   onStop,
+  ctrlEnterToSend = false,
+  maxInputHeight = MAX_INPUT_HEIGHT,
   onAttach,
   onDictate,
   onTranscribe,
@@ -326,6 +332,13 @@ export default function AIComposer({
     const index = efforts.indexOf(defaultEffort);
     return efforts[index >= 0 ? index : Math.max(0, Math.floor((efforts.length - 1) / 2))] ?? "";
   });
+  // Keep the composer's selected effort in sync with the default-effort
+  // preference when it changes in Settings.
+  useEffect(() => {
+    if (!defaultEffort) return;
+    const index = efforts.indexOf(defaultEffort);
+    if (index >= 0) setGlobalEffort(efforts[index]);
+  }, [defaultEffort, efforts]);
   const [effortByModel, setEffortByModel] = useState<Record<string, string>>({});
 
   const [listening, setListening] = useState(false);
@@ -490,9 +503,9 @@ export default function AIComposer({
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "0px";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, LINE), MAX_INPUT_HEIGHT)}px`;
-    el.style.overflowY = el.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
-  }, [draft]);
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, LINE), maxInputHeight)}px`;
+    el.style.overflowY = el.scrollHeight > maxInputHeight ? "auto" : "hidden";
+  }, [draft, maxInputHeight]);
 
   /* Sparkle particles: same effect as `PromptBar`, gated to max effort. */
   useEffect(() => {
@@ -901,9 +914,15 @@ export default function AIComposer({
       closeMenus();
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      send();
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+      const withMod = event.ctrlKey || event.metaKey;
+      const shouldSend = ctrlEnterToSend
+        ? withMod
+        : !event.shiftKey && !withMod;
+      if (shouldSend) {
+        event.preventDefault();
+        send();
+      }
     }
   };
 
