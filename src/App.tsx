@@ -794,6 +794,8 @@ export default function App() {
   // fallback. The quick (sync) value renders immediately; the fetched value
   // replaces it once resolved, keyed so a model switch never shows a stale
   // limit from the previous model.
+  //cant promise exact ctx window sizes
+  //its an estimation folks!!!
   const limitKey = `${settings.provider}|${settings.baseUrl}|${settings.model}|${settings.localContextTokens ?? ""}|${settings.apiKey ? "k" : ""}`;
   const limitSettings = useMemo(
     () => settings,
@@ -850,7 +852,7 @@ export default function App() {
     },
   ];
 
-  // --- PromptBar model menu: switch providers straight from the composer ---
+  // -PromptBar model menu: switch providers straight from the composer ---
   /** Rows for the PromptBar model menu — the active model first, then every
    *  other provider's default model. Picking one switches provider + model
    *  (this used to live in a pill in the top menu). */
@@ -4072,7 +4074,7 @@ const handleAnimationComplete = () => {
                   onStop={stopChat}
                   placeholder={
                     mainView === "media"
-                      ? "Ask the agent to edit this — it can see the editor (snapshot)…"
+                      ? "Ask the agent to edit this. It can see the editor (snapshot)…"
                       : settings.apiKey || !spec.needsAuth
                         ? t("app.placeholderWithKey")
                         : t("app.placeholderNoKey")
@@ -4094,8 +4096,13 @@ const handleAnimationComplete = () => {
             )}
           </main>
         </div>
-
-        {/* <BottomPanel
+        
+        {/* 
+        Forgot to leave ts
+        THis has been depercated 
+        since the early versions since the IDE was scrapped 
+        
+        <BottomPanel
           // open={onOpenTerminal}
           tab={panelTab}
           onTab={setPanelTab}

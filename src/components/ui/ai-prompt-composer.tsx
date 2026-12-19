@@ -125,9 +125,7 @@ const baseName = (file: string) => file.split(/[\\/]/).filter(Boolean).pop() || 
 const formatSeconds = (s: number) =>
   `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
-/* ------------------------------------------------------------------ */
 /* Web Speech API (typed locally — lib.dom lacks SpeechRecognition)    */
-/* ------------------------------------------------------------------ */
 
 type SpeechAlternative = { transcript: string };
 type SpeechResult = { isFinal: boolean; 0: SpeechAlternative };
@@ -154,9 +152,7 @@ function speechCtor(): SpeechRecognitionCtor | undefined {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
-/* ------------------------------------------------------------------ */
 /* Audio recording → 16 kHz mono WAV                                    */
-/* ------------------------------------------------------------------ */
 
 /** Hard cap so a forgotten mic can't upload an hour of audio. */
 const MAX_RECORD_MS = 2 * 60 * 1000;
@@ -229,9 +225,7 @@ async function blobToWav(blob: Blob): Promise<Blob> {
   }
 }
 
-/* ------------------------------------------------------------------ */
 /* Icons                                                               */
-/* ------------------------------------------------------------------ */
 
 function CheckmarkIcon() {
   return (
@@ -280,9 +274,8 @@ function FolderIcon() {
   );
 }
 
-/* ------------------------------------------------------------------ */
+/*  */
 /* Component                                                           */
-/* ------------------------------------------------------------------ */
 
 export default function AIComposer({
   value,
@@ -942,10 +935,6 @@ export default function AIComposer({
     }
   };
 
-  /* ---------------------------------------------------------------- */
-  /* Render                                                            */
-  /* ---------------------------------------------------------------- */
-
   return (
     <div
       ref={rootRef}
@@ -1030,6 +1019,7 @@ export default function AIComposer({
                   attachMenuOpen ? "expanded" : ""
                 }`}
                 aria-label={t("promptBar.addFiles")}
+                title={t("promptBar.addFiles")}
                 aria-haspopup="true"
                 aria-expanded={attachMenuOpen}
               >
@@ -1049,7 +1039,7 @@ export default function AIComposer({
                     strokeLinecap="round"
                   />
                 </svg>
-                <span className="aic-add-files-label">Add files</span>
+                <span className="aic-add-files-label">Add Files</span>
               </button>
 
               <div
@@ -1650,12 +1640,11 @@ const STYLE = `
 }
 
 .aic-add-files-btn {
-  width: 34px;
+  width: 37px;
   padding: 0 9px;
   justify-content: flex-start;
 }
 
-.aic-add-files-btn:hover:not(:disabled),
 .aic-add-files-btn.expanded {
   width: 104px;
   padding: 0 11px 0 9px;
@@ -1666,7 +1655,7 @@ const STYLE = `
   transform: translateX(-6px);
   white-space: nowrap;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: -0.011em;
   margin-left: 6px;
   transition:
@@ -1675,7 +1664,6 @@ const STYLE = `
   pointer-events: none;
 }
 
-.aic-add-files-btn:hover .aic-add-files-label,
 .aic-add-files-btn.expanded .aic-add-files-label {
   opacity: 1;
   transform: translateX(0);
@@ -1727,7 +1715,6 @@ const STYLE = `
   justify-content: flex-start;
 }
 
-.aic-record-btn:hover,
 .aic-record-btn.expanded {
   width: 108px;
   padding: 0 12px 0 9px;
@@ -1744,6 +1731,8 @@ const STYLE = `
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   color: var(--accent);
   cursor: progress;
+  /* "Transcribing" is longer than the idle timer. */
+  width: 128px;
 }
 
 .aic-record-label {
@@ -1760,7 +1749,6 @@ const STYLE = `
   pointer-events: none;
 }
 
-.aic-record-btn:hover .aic-record-label,
 .aic-record-btn.expanded .aic-record-label {
   opacity: 1;
   transform: translateX(0);
