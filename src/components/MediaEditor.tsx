@@ -472,10 +472,12 @@ export default function MediaEditor({
     crf: Math.max(14, Math.min(34, Math.round(Number(defaultVideoCrf) || 20))),
     speed: Math.max(0.5, Math.min(2, Number(defaultExportSpeed) || 1)),
   });
-  defaultExportRef.current = {
-    crf: Math.max(14, Math.min(34, Math.round(Number(defaultVideoCrf) || 20))),
-    speed: Math.max(0.5, Math.min(2, Number(defaultExportSpeed) || 1)),
-  };
+  useEffect(() => {
+    defaultExportRef.current = {
+      crf: Math.max(14, Math.min(34, Math.round(Number(defaultVideoCrf) || 20))),
+      speed: Math.max(0.5, Math.min(2, Number(defaultExportSpeed) || 1)),
+    };
+  }, [defaultVideoCrf, defaultExportSpeed]);
   const [doc, setDocState] = useState<MediaEditorState | null>(null);
   const [msg, setMsg] = useState<string>("");
   const [mode, setMode] = useState<ToolMode>("move");

@@ -24,7 +24,7 @@ export interface GmailClientConfig {
  * trade-off as the MCP server store. This is a revocable App Password, not
  * the Google password; Disconnect wipes it.
  */
-interface GmailStore extends GmailClientConfig {}
+type GmailStore = GmailClientConfig;
 
 const STORE_KEY = "neochat.gmail.v1";
 

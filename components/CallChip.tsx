@@ -80,13 +80,11 @@ const CallChip: React.FC<CallChipProps> = ({
   const fraction = useRef(0);
   const clock = useRef({ ms: 0 });
   const shakeAnim = useRef<Animation | null>(null);
-  const statusRef = useRef(status);
-  statusRef.current = status;
+  const [roll, setRoll] = useState<{ cur: Glyph; prev: Glyph | null }>({ cur: glyphOf(status), prev: null });
+  if (glyphOf(status) !== roll.cur) setRoll({ cur: glyphOf(status), prev: roll.cur });
   const [mounted, setMounted] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [announce, setAnnounce] = useState('');
-  const roll = useRef<{ cur: Glyph; prev: Glyph | null }>({ cur: glyphOf(status), prev: null });
-  if (glyphOf(status) !== roll.current.cur) roll.current = { cur: glyphOf(status), prev: roll.current.cur };
 
   const setFraction = (f: number, instant: boolean) => {
     const fill = fillRef.current;
@@ -121,8 +119,9 @@ const CallChip: React.FC<CallChipProps> = ({
 
   useEffect(() => {
     mountedRef.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time mount flag disables entrance transitions
     setMounted(true);
-    apply(statusRef.current, statusRef.current === 'running');
+    apply(status, status === 'running');
     return () => {
       mountedRef.current = false;
       shakeAnim.current?.cancel();
@@ -171,7 +170,7 @@ const CallChip: React.FC<CallChipProps> = ({
   }, [status]);
 
   const font = Math.max(11, Math.round(size * 0.38));
-  const glyphState = (g: Glyph) => (g === roll.current.cur ? 'in' : g === roll.current.prev ? 'out' : undefined);
+  const glyphState = (g: Glyph) => (g === roll.cur ? 'in' : g === roll.prev ? 'out' : undefined);
   const toolIcon = typeof icon === 'string' ? (ICONS[icon as CallChipIcon] ?? ICONS.terminal) : null;
   const iconSize = font + 2;
 

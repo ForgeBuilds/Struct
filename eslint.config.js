@@ -6,7 +6,20 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'src-tauri/target', 'src-tauri/gen', 'electron/freellmapi/**']),
+  globalIgnores([
+    'dist',
+    'src-tauri/target',
+    'src-tauri/gen',
+    'electron/freellmapi/**',
+    // Bundled FreeLLMAPI server runtime (generated build output).
+    'electron/freellmapi-runtime/**',
+    // Canonical React Bits components installed from their registry.
+    'src/components/TrimRange.tsx',
+    'src/components/AgentGate.tsx',
+    'src/components/AgentRelay.tsx',
+    // Legacy composer kept for reference; nothing mounts it.
+    'components/PromptBar.tsx',
+  ]),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

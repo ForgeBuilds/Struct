@@ -162,8 +162,8 @@ export function checkSupabaseHealth(): Promise<AuthHealth> {
   }
   if (!healthPromise) {
     healthPromise = (async (): Promise<AuthHealth> => {
-      // (No `<T>` generics here — they break the parser in some build setups.)
-      const withTimeout = (p: Promise<any>, ms: number, label: string): Promise<any> => {
+      // (Generic with a trailing comma so the .tsx parser accepts it.)
+      const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(label + " timed out after " + ms / 1000 + "s")), ms);

@@ -13,12 +13,8 @@ export default function Tab2({ isOpen, onClose }: Tab2Props) {
   const [hover, setHover] = useState(0);
   const { reportError } = useErrorHandler();
 
-  const saveDismissTimestamp = () => {
-    localStorage.setItem("rateUsTimestamp", Date.now().toString());
-  };
-
   const handleClose = () => {
-    saveDismissTimestamp();
+    localStorage.setItem("rateUsTimestamp", Date.now().toString());
     onClose();
   };
 
@@ -58,7 +54,7 @@ export default function Tab2({ isOpen, onClose }: Tab2Props) {
                 key={star}
                 onClick={() => {
                   setRating(star);
-                  saveDismissTimestamp();
+                  localStorage.setItem("rateUsTimestamp", Date.now().toString());
                   void openFeedback();
                 }}
                 onMouseEnter={() => setHover(star)}

@@ -320,6 +320,7 @@ export default function AIComposer({
   // ordinary typing never flows back through the host.
   useEffect(() => {
     if (!prefill) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot text from the host
     setDraft(prefill);
     onPrefillConsumed?.();
   }, [prefill, onPrefillConsumed, setDraft]);
@@ -346,6 +347,7 @@ export default function AIComposer({
   useEffect(() => {
     if (!defaultEffort) return;
     const index = efforts.indexOf(defaultEffort);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- keep the composer in sync with the saved default
     if (index >= 0) setGlobalEffort(efforts[index]);
   }, [defaultEffort, efforts]);
   const [effortByModel, setEffortByModel] = useState<Record<string, string>>({});

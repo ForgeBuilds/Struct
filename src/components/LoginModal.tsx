@@ -93,6 +93,7 @@ function OAuthButtons({
   }, [onRecheck]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- provider probe on mount
     void check();
   }, [check]);
 //this is the part for the two buttons that users can use to sign in 

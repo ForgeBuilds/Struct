@@ -375,16 +375,6 @@ interface SwarmAgentView {
 }
 
 export default function App() {
- useEffect(() => {
-  const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
-  const lastDismissed = localStorage.getItem("rateUsTimestamp");
-
-  if (!lastDismissed || Date.now() - Number(lastDismissed) > ONE_MONTH_MS) {
-    setTab2Open(true);
-  }
-}, []);
-
-
   // const [onOpenTerminal, setOpenTerminal] = useState(false);
   // Which tab of the bottom dock is visible (terminal/problems/debug/…).
   // const [panelTab, setPanelTab] = useState<PanelTab>("terminal");
@@ -396,7 +386,12 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   /** Context-window visualizer popover (click the Context pill to open). */
   const [ctxPanelOpen, setCtxPanelOpen] = useState(false);
-  const [Tab2Open, setTab2Open] = useState(false);
+  const [Tab2Open, setTab2Open] = useState(() => {
+    // Nudge the rating dialog once a month.
+    const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
+    const lastDismissed = localStorage.getItem("rateUsTimestamp");
+    return !lastDismissed || Date.now() - Number(lastDismissed) > ONE_MONTH_MS;
+  });
   const { t } = useTranslation();
   // In-app update notification banner (from GitHub releases check).
   const [updateNotification, setUpdateNotification] = useState<{
@@ -543,6 +538,7 @@ export default function App() {
   // home directory once it arrives instead of trying to read it during render.
   useEffect(() => {
     if (!homeRoot) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- adopt the asynchronously discovered home directory once
     setWorkspaceRoot((current) => current ?? homeRoot);
   }, [homeRoot]);
   // --- Context menu (top-left): workspace folder list + pinned files ---
@@ -896,7 +892,7 @@ export default function App() {
       });
     }
     return rows;
-  }, [settings.provider, settings.model, spec.label]);
+  }, [settings.provider, settings.model, spec.label, spec.defaultModel]);
 
   /** Switch provider/model from the PromptBar. Mirrors the Settings panel:
    *  adopt the new provider's default endpoint, then persist to disk and to the
@@ -1018,22 +1014,18 @@ export default function App() {
   // Repair a stale local model name against what Ollama actually serves.
   // Example: a saved `my-model:latest` when the pulled model is namespaced
   // `author/my-model:latest` → Ollama answers 404 "model not found".
+  const repairLocalModelName = useEffectEvent(async () => {
+    const models = await listLocalModels();
+    const resolved = resolveOllamaModelName(settings.model, models);
+    if (!resolved || resolved === settings.model) return;
+    const next = { ...settings, model: resolved };
+    setSettings(next);
+    void saveSettings(next);
+  });
   useEffect(() => {
     if (!restored || settings.provider !== "ollama" || !settings.model) return;
-    let alive = true;
-    void listLocalModels()
-      .then((models) => {
-        if (!alive) return;
-        const resolved = resolveOllamaModelName(settings.model, models);
-        if (!resolved || resolved === settings.model) return;
-        const next = { ...settings, model: resolved };
-        setSettings(next);
-        void saveSettings(next);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reconcile the saved model name with the Ollama server
+    void repairLocalModelName();
   }, [restored, settings.provider, settings.model]);
 
   // Browser build only. In the desktop app the deep-link hook owns OAuth
@@ -1063,9 +1055,9 @@ export default function App() {
     // Never hang on "Checking your session…": any single Supabase step that
     // stalls (dead webview TLS, paused project, missing table) previously
     // left the Account tab on the loading placeholder forever with no error.
-    // (Promise.race helper is inlined without generics — `<T>` syntax breaks
-    // the .tsx parser inside this component.)
-    const withTimeout = (p: Promise<any>, ms: number, label: string): Promise<any> => {
+    // (Promise.race helper is inlined with a generic; `<T,>` keeps the .tsx
+    // parser happy.)
+    const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(label + " timed out after " + ms / 1000 + "s")), ms);
@@ -1318,6 +1310,7 @@ export default function App() {
    *  stay keyed on the tab list and delay settings only, instead of restarting
    *  on every render because `saveEditorFile` is re-created each time. */
   const saveDirtyTabs = useEffectEvent((paths: string[]) => {
+    // eslint-disable-next-line react-hooks/immutability -- saveEditorFile is a hoisted declaration and this runs after render
     for (const p of paths) void saveEditorFile(p);
   });
 
@@ -1336,6 +1329,7 @@ export default function App() {
   // Commit tool activity immediately so switching chats cannot lose its feed.
   useLayoutEffect(() => {
     if (!restored || !activeSessionId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mirror the active chat into the sessions list
     setSessions((prev) => {
       const existing = prev.find((s) => s.id === activeSessionId);
       if (!existing) return prev;
@@ -1828,6 +1822,7 @@ export default function App() {
   // Mirror of editorTabs for use inside intervals / async callbacks.
   const editorTabsRef = useRef<EditorTab[]>([]);
   useLayoutEffect(() => {
+    // eslint-disable-next-line react-hooks/immutability -- ref mirror for async callbacks
     editorTabsRef.current = editorTabs;
   });
 
@@ -1835,6 +1830,7 @@ export default function App() {
   // effect so we never write refs during render.
   const activeEditorRef = useRef<string | null>(null);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/immutability -- ref mirror for async callbacks
     activeEditorRef.current = activeEditorPath;
   }, [activeEditorPath]);
 
@@ -3538,7 +3534,6 @@ const handleAnimationComplete = () => {
                 <IoMenu size={15} />
               </button> */}
              
-             {true && (
               <div className="flex items-center gap-1 rounded bg-(--fill-1) px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:bg-(--fill-2)">
                 <button
                   type="button"
@@ -3549,7 +3544,6 @@ const handleAnimationComplete = () => {
                   {shortPath(workspaceRoot)}
                 </button>
               </div>
-            )}
               <div className="relative shrink-0">
                 <button
                   ref={viewBtnRef}

@@ -126,6 +126,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
   // forced to render inline (e.g. inside the Settings panel).
   useEffect(() => {
     if (inline || isOpen) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the setup form whenever the panel opens
       setView("picker");
       setGmailError("");
       setGmailEmail(gmailConnectedEmail());

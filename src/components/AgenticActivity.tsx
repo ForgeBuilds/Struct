@@ -458,6 +458,7 @@ export default function AgenticActivity({
   const failedCount = visible.filter((i) => i.status === "error" || i.status === "denied").length;
   const isWorking = activeCount > 0 || !!pending;
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- auto-expand while the agent works
     if (isWorking) setExpanded(true);
   }, [isWorking]);
   if (total === 0 && !pending) return null;
