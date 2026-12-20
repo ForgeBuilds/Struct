@@ -18,7 +18,7 @@
  * agents.
  */
 
-import type { AISettings, Message } from "./types";
+import type { AISettings, Message, ToolPermissions } from "./types";
 import {
   buildAuthHeaders,
   getProviderSpec,
@@ -39,6 +39,7 @@ import {
   isToolName,
   nativeAccToCalls,
   parseToolCalls,
+  toolCategory,
   type EditorContext,
   type NativeToolAcc,
   type ToolCall,
@@ -123,6 +124,8 @@ export interface SwarmRunOptions {
   autoApprove: boolean;
   /** Read-only allowance: block every mutating tool inside children. */
   readOnly: boolean;
+  /** Per-category grants inherited from the parent's Agent permissions. */
+  permissions?: ToolPermissions;
   signal: AbortSignal;
   maxOutputTokens?: number;
   concurrency?: number;
@@ -207,7 +210,7 @@ function childSystemPrompt(
 ): string {
   const desktopNote =
     desktop === "none"
-      ? "\n\nDesktop access: none. Do not try to use computer_* tools; solve the task with files, commands and web tools."
+      ? "\n\nDesktop access: none. Do not try to use computer_* tools unless the user explicitly states to do so; solve the task with files, commands and web tools."
       : desktop === "virtual"
         ? "\n\nYou have your own isolated virtual desktop with its own pointer and screen. computer_* tools act only there, never on the user's real screen. A window manager is started when one is installed. Prefer computer_* tools (computer_open_app, computer_screenshot, computer_move, computer_click, computer_type, computer_key) over shell commands for GUI work; if an app fails to launch, the error lists installed GUI apps you can try. A fresh screenshot of your desktop is attached automatically at the start of every round — use it to see the result of your last actions before deciding the next step. Screenshots carry a red grid labelled in REAL desktop coordinates plus a cyan pointer marker: move first (computer_move), check the marker is on target in the next frame, then click with no x/y, then verify the effect in the following frame. Never click raw image pixel numbers — they are downscaled and will miss. The live viewer window does not open automatically: call desktop_show_viewer only if the user's task implies they want to watch you work."
         : "\n\nYou share the user's real desktop with the other agents. Rounds that touch the desktop are serialized automatically. Screenshots carry a red grid labelled in REAL screen coordinates plus a cyan pointer marker and an explicit image→screen mapping: move first, screenshot to verify the marker is on target, then click with no x/y, then screenshot to verify the effect. Never click raw image pixel numbers.";
@@ -593,6 +596,15 @@ async function runChildTool(
       output:
         "Read-only mode is active, so this mutating tool was not executed. Report what you would change instead.",
     };
+  }
+  if (!options.readOnly && options.permissions) {
+    const category = toolCategory(call.name);
+    if (category !== "other" && options.permissions[category] === false) {
+      return {
+        ok: false,
+        output: `The "${category}" tool category is disabled in Agent permissions, so this tool was not executed. Report what you would do instead.`,
+      };
+    }
   }
   if (isDestructive(call.name) && !options.autoApprove) {
     return {

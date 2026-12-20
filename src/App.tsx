@@ -26,7 +26,7 @@ import Markdown from "./components/Markdown";
 
 import "./editor.css";
 import type { AISettings, ChatSession, Message, MessageAttachment } from "./types";
-import { DEFAULT_SETTINGS } from "./types";
+import { DEFAULT_SETTINGS, DEFAULT_TOOL_PERMISSIONS } from "./types";
 import BlurText from "../components/BlurText.tsx";
 import {
   loadSettings,
@@ -101,6 +101,7 @@ import type { ProviderSpec } from "./providers";
 import { brandForAgent } from "./agentBrand";
 import type { ProviderId } from "./types";
 import AgenticActivity from "./components/AgenticActivity";
+import PermissionMenu from "./components/PermissionMenu";
 import {
   AGENTIC_PROMPT,
   activityId,
@@ -113,6 +114,7 @@ import {
   parseToolCalls,
   stabilizeStreamingMarkdown,
   stripToolCalls,
+  toolCategory,
   type NativeToolAcc,
   type ToolCall,
 } from "./agentic";
@@ -583,15 +585,6 @@ export default function App() {
   const swarmRunning = swarmAgents.filter((agent) => agent.status === "running").length;
   const selectedSwarmAgent =
     swarmAgents.find((agent) => agent.id === swarmSelected) ?? null;
-  /** One combined permission preset for the composer dropdown. */
-  const permissionPreset =
-    settings.toolAllowance === "none"
-      ? "none"
-      : settings.toolAllowance === "read-only"
-        ? "read-only"
-        : settings.autoApproveTools
-          ? "full"
-          : "ask";
   // Chat / Browser / Editor switcher dropdown (portalled, so no stacking or
   // clipping issues from the header layout).
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -2783,21 +2776,28 @@ MCP call rules:
           { ok: boolean; output: string; data?: unknown; images?: string[] }
         >();
 
+        const toolPermissions = settings.toolPermissions ?? DEFAULT_TOOL_PERMISSIONS;
         const isAllowedByToolAllowance = (name: string): boolean => {
-          if (toolAllowance === "all") return true;
           if (toolAllowance === "none") return false;
-          // Sub-agents inherit Read Only, so delegating work to them is itself
-          // non-mutating. They cannot write files or run commands either.
-          if (name === "spawn_agents") return true;
-          if (name.startsWith("mcp_")) return mcpTools.get(name)?.readOnly === true;
-          return !isDestructive(name);
+          if (toolAllowance === "read-only") {
+            // Sub-agents inherit Read Only, so delegating work to them is itself
+            // non-mutating. They cannot write files or run commands either.
+            if (name === "spawn_agents") return true;
+            if (name.startsWith("mcp_")) return mcpTools.get(name)?.readOnly === true;
+            return !isDestructive(name);
+          }
+          const category = toolCategory(name);
+          if (category === "other") return true;
+          return toolPermissions[category] !== false;
         };
         const allowedCalls = calls.filter(({ call, key }) => {
           if (isAllowedByToolAllowance(call.name)) return true;
           const output =
             toolAllowance === "none"
               ? "Tool use is disabled by the current tool allowance setting."
-              : "This tool is blocked by the Read Only setting. Only non-mutating tools and MCP tools declared read-only are allowed.";
+              : toolAllowance === "read-only"
+                ? "This tool is blocked by the Read Only setting. Only non-mutating tools and MCP tools declared read-only are allowed."
+                : `The "${toolCategory(call.name)}" tool category is disabled in Agent permissions.`;
           resultsByKey.set(key, { ok: false, output });
           const id = activityIds.get(key);
           if (id) patchActivity(id, { status: "denied", error: output });
@@ -2894,6 +2894,7 @@ MCP call rules:
                 editor: { ...editor, askUser: undefined },
                 autoApprove: true,
                 readOnly: toolAllowance === "read-only",
+                permissions: toolPermissions,
                 signal: abortCtrl.signal,
                 maxOutputTokens: effortTokensRef.current,
                 // `desktop:"virtual"` gives each child its own Xvfb screen and
@@ -4255,45 +4256,20 @@ const handleAnimationComplete = () => {
                       {t("app.noFileAttached")}
                     </span>
                   )}
-                  <label
-                    className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2)"
+                  <div
+                    className="ml-auto flex shrink-0 items-center"
                     title={t("app.toolAllowanceTitle")}
                   >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        settings.toolAllowance === "none"
-                          ? "bg-red-800"
-                          : settings.toolAllowance === "read-only"
-                            ? "bg-amber-500"
-                            : settings.autoApproveTools
-                              ? "bg-emerald-500"
-                              : "bg-amber-500"
-                      }`}
-                    />
-                    <select
-                      aria-label={t("app.agentPermissions")}
-                      className="ui-select-ghost max-w-[160px]"
-                      value={permissionPreset}
-                      onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        if (value === "full") {
-                          handleSaveSettings({ ...settings, toolAllowance: "all", autoApproveTools: true });
-                        } else if (value === "ask") {
-                          handleSaveSettings({ ...settings, toolAllowance: "all", autoApproveTools: false });
-                        } else if (value === "read-only") {
-                          handleSaveSettings({ ...settings, toolAllowance: "read-only", autoApproveTools: false });
-                        } else if (value === "none") {
-                          handleSaveSettings({ ...settings, toolAllowance: "none" });
-                        }
+                    <PermissionMenu
+                      toolAllowance={settings.toolAllowance}
+                      autoApproveTools={settings.autoApproveTools}
+                      onChange={(next) => handleSaveSettings({ ...settings, ...next })}
+                      onOpenSettings={() => {
+                        setSettingsSection("agent");
+                        setSettingsOpen(true);
                       }}
-                    >
-                      <option value="full">{t("app.permFull")}</option>
-                      <option value="ask">{t("app.permAsk")}</option>
-                      <option value="read-only">{t("app.toolReadOnly")}</option>
-                      <option value="none">{t("app.toolNone")}</option>
-                    </select>
-
-                  </label>
+                    />
+                  </div>
                 </div>
                       <AIComposer
                   prefill={message}

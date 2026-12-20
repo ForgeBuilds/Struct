@@ -25,6 +25,45 @@ export type ProviderId =
 
 export type ToolAllowance = "all" | "read-only" | "none";
 
+/** Tool groups the agent permission matrix switches independently. */
+export type ToolCategoryId =
+  | "files-read"
+  | "files-write"
+  | "shell"
+  | "network"
+  | "desktop"
+  | "swarm"
+  | "media"
+  | "integrations"
+  | "mcp";
+
+/** Per-category grants applied while the tool allowance is "all". */
+export type ToolPermissions = Record<ToolCategoryId, boolean>;
+
+export const DEFAULT_TOOL_PERMISSIONS: ToolPermissions = {
+  "files-read": true,
+  "files-write": true,
+  shell: true,
+  network: true,
+  desktop: true,
+  swarm: true,
+  media: true,
+  integrations: true,
+  mcp: true,
+};
+
+export const TOOL_CATEGORY_IDS: ToolCategoryId[] = [
+  "files-read",
+  "files-write",
+  "shell",
+  "network",
+  "desktop",
+  "swarm",
+  "media",
+  "integrations",
+  "mcp",
+];
+
 export interface NativeToolCall {
   id: string;
   name: string;
@@ -98,6 +137,8 @@ export interface AISettings {
   autoApproveTools?: boolean;
   /** Limits which tools the agent can use. */
   toolAllowance?: ToolAllowance;
+  /** Per-category grants for the "all" allowance (missing = allowed). */
+  toolPermissions?: ToolPermissions;
   /** Context window requested from local runtimes (Ollama `num_ctx`,
    *  llama.cpp `--ctx-size`). 0 = leave the runtime default. */
   localContextTokens?: number;
@@ -118,6 +159,7 @@ export const DEFAULT_SETTINGS: AISettings = {
   temperature: 0.7,
   autoApproveTools: false,
   toolAllowance: "all",
+  toolPermissions: DEFAULT_TOOL_PERMISSIONS,
   localContextTokens: 16384,
 };
 

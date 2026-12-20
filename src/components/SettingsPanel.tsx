@@ -21,7 +21,8 @@ import {
   type UiSettings,
 } from "../uiSettings";
 import type { AISettings, ProviderId } from "../types";
-import { DEFAULT_SETTINGS } from "../types";
+import { DEFAULT_SETTINGS, DEFAULT_TOOL_PERMISSIONS } from "../types";
+import { PERMISSION_PRESETS, TOOL_CATEGORY_META, permissionPresetId } from "../permissions";
 import { PROVIDER_OPTIONS, providerById } from "../providers";
 import { checkProviderConnection } from "../providerConnection";
 import { 
@@ -1980,8 +1981,27 @@ export default function SettingsPanel({
             {section === "agent" && (
               <div>
                 <SectionTitle>{t("settings.secBehavior")}</SectionTitle>
-                <Row title={t("settings.autoApprove")} description={t("settings.autoApproveDesc")}>
-                  <Toggle checked={!!aiSettings.autoApproveTools} onChange={(v) => updateAi("autoApproveTools", v)} />
+                <Row title={t("settings.agentPreset")} description={t("settings.agentPresetDesc")}>
+                  <select
+                    aria-label={t("settings.agentPreset")}
+                    value={permissionPresetId(aiSettings.toolAllowance, aiSettings.autoApproveTools)}
+                    onChange={(e) => {
+                      const preset = PERMISSION_PRESETS.find((p) => p.id === e.currentTarget.value);
+                      if (!preset) return;
+                      onAiChange({
+                        ...aiSettings,
+                        toolAllowance: preset.toolAllowance,
+                        autoApproveTools: preset.autoApproveTools,
+                      });
+                    }}
+                    className="ui-select w-52"
+                  >
+                    {PERMISSION_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {t(preset.labelKey)}
+                      </option>
+                    ))}
+                  </select>
                 </Row>
                 <div className="pb-2 pt-1">
                   <p className="mb-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">{t("settings.systemPrompt")}</p>
@@ -2002,23 +2022,30 @@ export default function SettingsPanel({
                     {t("settings.resetBtn")}
                   </button>
                 </Row>
-                <Row title={t("settings.toolAllowance")} description={t("settings.toolAllowanceDesc")}>
-                  <select
-                    aria-label={t("settings.toolAllowance")}
-                    value={aiSettings.toolAllowance ?? "all"}
-                    onChange={(e) => {
-                      const value = e.target.value;
-                      if (value === "all" || value === "read-only" || value === "none") {
-                        updateAi("toolAllowance", value);
-                      }
-                    }}
-                    className="ui-select w-48"
-                  >
-                    <option value="all">{t("app.toolAll")}</option>
-                    <option value="read-only">{t("app.toolReadOnly")}</option>
-                    <option value="none">{t("app.toolNone")}</option>
-                  </select>
-                </Row>
+                <SectionTitle>{t("settings.toolCategories")}</SectionTitle>
+                <p className="-mt-1 mb-1 text-[11px] leading-4 text-[var(--text-muted)]">
+                  {t("settings.toolCategoriesDesc")}
+                </p>
+                {TOOL_CATEGORY_META.map((category) => {
+                  const permissions = aiSettings.toolPermissions ?? DEFAULT_TOOL_PERMISSIONS;
+                  return (
+                    <Row
+                      key={category.id}
+                      title={t(category.labelKey)}
+                      description={t(category.descKey)}
+                    >
+                      <Toggle
+                        checked={permissions[category.id] !== false}
+                        onChange={(v) =>
+                          onAiChange({
+                            ...aiSettings,
+                            toolPermissions: { ...permissions, [category.id]: v },
+                          })
+                        }
+                      />
+                    </Row>
+                  );
+                })}
                 <Row title={t("settings.agentRounds")} description={t("settings.agentRoundsDesc")}>
                   <Slider
                     value={settings.agentMaxToolRounds ?? 75}

@@ -690,12 +690,13 @@ export default function AgenticActivity({
               );
             })}
           {pending && (
-            <div className="py-2 pl-[56px] pr-1">
+            <div className="py-2 pl-[56px] pr-1 [zoom:0.82]">
               <AgentGate
                 title={t("activity.waitingToUse", { tool: toolName(pending.tool) })}
-                description={t("activity.gateDesc")}
+                description="Allow once or for this session."
                 defaultScope="once"
-                width={348}
+                width={320}
+                radius={18}
                 folderColor="var(--warning)"
                 surfaceColor="var(--bg-elevated)"
                 color="var(--text-primary)"

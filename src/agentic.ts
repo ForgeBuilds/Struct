@@ -4,6 +4,7 @@
  */
 
 import { invoke } from "./native";
+import type { ToolCategoryId } from "./types";
 import { gmailRead, gmailSearch, gmailSend } from "./gmail";
 import {
   downloadToWorkspace,
@@ -184,6 +185,79 @@ const DESTRUCTIVE: ToolName[] = [
 
 export function isDestructive(name: string): boolean {
   return (DESTRUCTIVE as string[]).includes(name);
+}
+
+const FILE_READ_TOOLS = new Set([
+  "read_file",
+  "read_file_range",
+  "list_dir",
+  "search_files",
+  "file_info",
+  "get_open_files",
+  "read_active_file",
+  "git_status",
+  "git_diff",
+  "env_info",
+  "analyze_project_structure",
+]);
+const FILE_WRITE_TOOLS = new Set([
+  "write_file",
+  "append_file",
+  "replace_in_file",
+  "edit_file_lines",
+  "delete_file",
+  "delete_dir",
+  "create_dir",
+  "rename",
+  "copy_file",
+  "git_commit",
+]);
+const DESKTOP_TOOLS = new Set([
+  "computer_info",
+  "computer_screenshot",
+  "computer_move",
+  "computer_click",
+  "computer_scroll",
+  "computer_type",
+  "computer_key",
+  "computer_open_app",
+  "desktop_show_viewer",
+]);
+const NETWORK_TOOLS = new Set(["web_search", "web_fetch", "http_request"]);
+const MEDIA_TOOLS = new Set([
+  "media_probe",
+  "media_frame",
+  "media_trim",
+  "media_convert",
+  "media_editor_open",
+  "media_editor_snapshot",
+  "media_editor_apply",
+  "media_ai_edit",
+  "media_generate",
+]);
+
+/**
+ * Group a tool for the per-category permission matrix. `"other"` covers
+ * harmless UI tools (ask_user, open_browser_preview) that are always allowed.
+ */
+export function toolCategory(name: string): ToolCategoryId | "other" {
+  if (name.startsWith("mcp_")) return "mcp";
+  if (
+    name.startsWith("gmail_") ||
+    name.startsWith("spotify_") ||
+    name.startsWith("github_") ||
+    name.startsWith("higgsfield_")
+  ) {
+    return "integrations";
+  }
+  if (FILE_READ_TOOLS.has(name)) return "files-read";
+  if (FILE_WRITE_TOOLS.has(name)) return "files-write";
+  if (DESKTOP_TOOLS.has(name)) return "desktop";
+  if (NETWORK_TOOLS.has(name)) return "network";
+  if (MEDIA_TOOLS.has(name)) return "media";
+  if (name === "run_command") return "shell";
+  if (name === "spawn_agents") return "swarm";
+  return "other";
 }
 
 const TOOL_NAME_SET = new Set<string>([

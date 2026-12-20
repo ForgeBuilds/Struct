@@ -545,7 +545,7 @@ export default function PluginsPanel({ isOpen = false, onClose = () => {}, inlin
       <button onClick = {() => setView("create")} className = " flex items-center gap-3 rounded-md border-(--border) bg-(--fill-0) px-3 py-2.5 my-3 text-left transition hover:bg-(--fill-2) w-50">
         <IoAddOutline size = {18}/>
         <span className = "block truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-          Create your own plugin
+          Custom plugin
         </span>
       </button>
     </div>
