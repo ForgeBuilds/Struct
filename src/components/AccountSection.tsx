@@ -397,7 +397,7 @@ const AccountSection = memo(function AccountSection({
           className={`mb-3 flex items-start gap-2 rounded-md border px-3 py-2 text-[11.5px] leading-4 ${
             error
               ? "border-red-400/30 bg-red-400/5 text-[var(--danger)]"
-              : "border-(--border) bg-(--fill-1) text-[var(--text-secondary)]"
+              : "border-(--border) bg-(--fill-0) text-[var(--text-secondary)]"
           }`}
         >
           {error ? (
@@ -429,7 +429,7 @@ const AccountSection = memo(function AccountSection({
           <p className="truncate text-[12px] text-[var(--text-muted)]">
             {account.email || "No email address"}
           </p>
-          <div className="mt-2 flex flex-wrap justify-center gap-1.5 sm:justify-start">
+          <div className="mt-2 flex flex-wrap justify-center gap-1.5 sm:justify-start bg-transparent">
             {/* <Badge>{signInMethod(account.provider)}</Badge> */}
             {profile?.plan && <Badge>{planLabel(profile.plan)}</Badge>}
             {/* {profile?.byokEnabled && <Badge accent>BYOK</Badge>} */}

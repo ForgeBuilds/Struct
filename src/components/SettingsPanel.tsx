@@ -4,8 +4,6 @@
  */
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../i18n";
-// Temporaily removing seasonal themes
-// import { SEASONAL_THEMES, seasonalThemeForDate, type SeasonalPaletteMode } from "../themes/registry";
 import {
   ACCENT_SWATCHES,
   DEFAULT_UI_SETTINGS,
@@ -394,7 +392,7 @@ const SECTIONS: SectionMeta[] = [
     labelKey: "settings.appearance",
     hintKey: "settings.hintAppearance",
     groupKey: "settings.navGroupWorkspace",
-    keywords: "theme dark light color colour accent glass translucent blur background contrast brightness font typeface motion animation reduce christmas seasonal halloween thanksgiving autumn fall",
+    keywords: "theme dark light color colour accent glass translucent blur background contrast brightness font typeface motion animation reduce",
   },
   {
     id: "chat",
@@ -1170,30 +1168,6 @@ export default function SettingsPanel({
   const usageSnapshot = getUsageSnapshot();
   void usageTick;
   const activeMeta = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
-  // const autoSeasonalTheme = seasonalThemeForDate();
-  // const selectedSeasonalTheme = SEASONAL_THEMES.some(
-  //   (theme) => theme.id === settings.seasonalThemeId,
-  // )
-  //   ? settings.seasonalThemeId
-  //   : DEFAULT_UI_SETTINGS.seasonalThemeId;
-  // const selectedSeasonalDefinition =
-  //   SEASONAL_THEMES.find((theme) => theme.id === selectedSeasonalTheme) ?? null;
-  // // const seasonalDescription =
-  //   settings.seasonalThemeMode === "off"
-  //     ? t("settings.seasonalThemeDesc")
-  //     : settings.seasonalThemeMode === "auto"
-  //       ? autoSeasonalTheme
-  //         ? `Automatic · ${autoSeasonalTheme.description}`
-  //         : t("settings.seasonalThemeDesc")
-  //       : selectedSeasonalDefinition
-  //         ? selectedSeasonalDefinition.description
-  //         : t("settings.seasonalThemeDesc");
-  // const seasonalValue =
-  //   settings.seasonalThemeMode === "off"
-  //     ? "off"
-  //     : settings.seasonalThemeMode === "auto"
-  //       ? "auto"
-  //       : `theme:${selectedSeasonalTheme}`;
   return (
     <div
       className="dialog-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-[-var(--bg-panel] p-2 sm:p-6"
@@ -1536,92 +1510,6 @@ export default function SettingsPanel({
                   );
                 })()}
 
-                {/* <SectionTitle>{t("settings.seasonalSection")}</SectionTitle>
-                <Row
-                  title={t("settings.seasonal")}
-                  description={seasonalDescription}
-                >
-                  <select
-                    value={seasonalValue}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      if (value === "auto" || value === "off") {
-                        onChange({ seasonalThemeMode: value });
-                        return;
-                      }
-                      if (value.startsWith("theme:")) {
-                        onChange({
-                          seasonalThemeMode: "on",
-                          seasonalThemeId: value.slice("theme:".length),
-                        });
-                      }
-                    }}
-                    className="ui-select"
-                  >
-                    <option value="auto">
-                      {t("settings.seasonalAutomatic")}
-                      {autoSeasonalTheme ? ` · ${autoSeasonalTheme.label}` : ""}
-                    </option>
-                    <option value="off">{t("settings.seasonalOff")}</option>
-                    {SEASONAL_THEMES.map((theme) => (
-                      <option key={theme.id} value={`theme:${theme.id}`}>
-                        {theme.label}
-                      </option>
-                    ))}
-                  </select>
-                </Row> */}
-                {/* <Row
-                  title={t("settings.seasonalDecorations")}
-                  description={t("settings.seasonalDecorationsDesc")}
-                >
-                  <Toggle
-                    checked={settings.seasonalDecorations}
-                    onChange={(v) => onChange({ seasonalDecorations: v })}
-                  />
-                </Row> */}
-
-                {/* Seasonal palettes (temporarily disabled):
-                <div className="py-4">
-                  <p className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                    {t("settings.seasonalPalettes")}
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-4 text-[var(--text-muted)]">
-                    {t("settings.seasonalPalettesDesc")}
-                  </p>
-                  <div className="w-45">
-                    {SEASONAL_THEMES.map((theme) => {
-                      const palette = settings.seasonalPalettes?.[theme.id] ?? "auto";
-                      return (
-                        <label
-                          key={theme.id}
-                          className="flex items-center justify-between my-2 rounded-md  bg-(--fill-1) px-2.5 py-1.5"
-                        >
-                          <span className="truncate text-[11.5px] text-[var(--text-secondary)]">
-                            {theme.label}
-                          </span>
-                          <select
-                            value={palette}
-                            onChange={(event) => {
-                              const next = event.currentTarget.value as SeasonalPaletteMode;
-                              onChange({
-                                seasonalPalettes: {
-                                  ...(settings.seasonalPalettes ?? {}),
-                                  [theme.id]: next,
-                                },
-                              });
-                            }}
-                            className="ui-select shrink-0 text-[11px]"
-                          >
-                            <option value="auto">{t("settings.seasonalAutomatic")}</option>
-                            <option value="light">{t("settings.themeLight")}</option>
-                            <option value="dark">{t("settings.themeDark")}</option>
-                          </select>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-                */}
 
                 <SectionTitle>{t("settings.typography")}</SectionTitle>
                 <Row title={t("settings.uiFont")} description={t("settings.uiFontDesc")}>
@@ -2067,7 +1955,7 @@ export default function SettingsPanel({
                 >
                   <select
                     aria-label={t("settings.localContext")}
-                    value={aiSettings.localContextTokens ?? 32768}
+                    value={aiSettings.localContextTokens ?? 16384}
                     onChange={(e) => updateAi("localContextTokens", Number(e.target.value))}
                     className="ui-select"
                   >

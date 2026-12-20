@@ -13,6 +13,7 @@ const {
   chmodSync,
   createReadStream,
   readFileSync,
+  readdirSync,
 } = require('node:fs')
 const {
   mkdir,
@@ -398,31 +399,107 @@ function safeJoin(base, name) {
  */
 const LLAMA_CPP_BUILD = 'b11765'
 
+/** Vulkan loader + at least one ICD is installed (needed by the Vulkan build). */
+function hasVulkan() {
+  if (process.platform === 'linux') {
+    const icdDir = '/usr/share/vulkan/icd.d'
+    try {
+      if (existsSync(icdDir) && readdirSync(icdDir).some((name) => name.endsWith('.json'))) {
+        return true
+      }
+    } catch {}
+    return (
+      existsSync('/usr/lib/x86_64-linux-gnu/libvulkan.so.1') ||
+      existsSync('/usr/lib/libvulkan.so.1')
+    )
+  }
+  if (process.platform === 'win32') {
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+    return existsSync(join(systemRoot, 'System32', 'vulkan-1.dll'))
+  }
+  return false
+}
+
+/** A real GPU (not just a software Vulkan device) is present. */
+function hasGpu() {
+  if (process.platform === 'linux') {
+    try {
+      for (const card of readdirSync('/sys/class/drm')) {
+        if (!card.startsWith('card')) continue
+        if (Number.isNaN(Number(card.slice(4))) || card.slice(4) === '') continue
+        try {
+          const vendor = readFileSync(`/sys/class/drm/${card}/device/vendor`, 'utf8').trim()
+          // NVIDIA / AMD / Intel
+          if (vendor === '0x10de' || vendor === '0x1002' || vendor === '0x8086') return true
+        } catch {}
+      }
+    } catch {}
+    return false
+  }
+  return process.platform === 'win32' && hasVulkan()
+}
+
+/** Physical cores beat logical ones for llama.cpp's compute threads. */
+function physicalCores() {
+  if (process.platform === 'linux') {
+    try {
+      const info = readFileSync('/proc/cpuinfo', 'utf8')
+      const seen = new Set()
+      for (const block of info.split('\n\n')) {
+        const phys = block.match(/^physical id\s*:\s*(\d+)/m)
+        const core = block.match(/^core id\s*:\s*(\d+)/m)
+        if (phys && core) seen.add(`${phys[1]}:${core[1]}`)
+      }
+      if (seen.size > 0) return seen.size
+    } catch {}
+    // Hybrid x86 CPUs: P-cores + E-cores; half the logical count is a safe cap.
+    return Math.max(1, Math.floor((os.cpus().length || 2) / 2))
+  }
+  return os.cpus().length || 4
+}
+
+/** Did the installed runtime ship the Vulkan backend? */
+function runtimeHasVulkan() {
+  try {
+    return readdirSync(runtimeDir()).some((name) => /vulkan/i.test(name))
+  } catch {
+    return false
+  }
+}
+
 /** GitHub release asset for the current platform/architecture. */
 function runtimeAsset() {
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
+  // Only prefer the Vulkan build when there is a real GPU to accelerate;
+  // a software Vulkan device would be slower than the CPU build.
+  const vulkan = hasVulkan() && hasGpu()
   if (process.platform === 'darwin') {
     if (arch !== 'arm64') return null // only the arm64 build is published
     return {
       name: `llama-${LLAMA_CPP_BUILD}-bin-macos-arm64.tar.gz`,
       url: `https://github.com/${LLAMA_CPP_REPO}/releases/download/${LLAMA_CPP_BUILD}/llama-${LLAMA_CPP_BUILD}-bin-macos-arm64.tar.gz`,
       kind: 'tar.gz',
+      backend: 'metal',
     }
   }
   if (process.platform === 'win32') {
     if (arch !== 'x64') return null
+    const variant = vulkan ? 'vulkan-x64' : 'cpu-x64'
     return {
-      name: `llama-${LLAMA_CPP_BUILD}-bin-win-cpu-x64.zip`,
-      url: `https://github.com/${LLAMA_CPP_REPO}/releases/download/${LLAMA_CPP_BUILD}/llama-${LLAMA_CPP_BUILD}-bin-win-cpu-x64.zip`,
+      name: `llama-${LLAMA_CPP_BUILD}-bin-win-${variant}.zip`,
+      url: `https://github.com/${LLAMA_CPP_REPO}/releases/download/${LLAMA_CPP_BUILD}/llama-${LLAMA_CPP_BUILD}-bin-win-${variant}.zip`,
       kind: 'zip',
+      backend: vulkan ? 'vulkan' : 'cpu',
     }
   }
   if (process.platform === 'linux') {
     if (arch !== 'x64') return null
+    const variant = vulkan ? 'ubuntu-vulkan-x64' : 'ubuntu-x64'
     return {
-      name: `llama-${LLAMA_CPP_BUILD}-bin-ubuntu-x64.tar.gz`,
-      url: `https://github.com/${LLAMA_CPP_REPO}/releases/download/${LLAMA_CPP_BUILD}/llama-${LLAMA_CPP_BUILD}-bin-ubuntu-x64.tar.gz`,
+      name: `llama-${LLAMA_CPP_BUILD}-bin-${variant}.tar.gz`,
+      url: `https://github.com/${LLAMA_CPP_REPO}/releases/download/${LLAMA_CPP_BUILD}/llama-${LLAMA_CPP_BUILD}-bin-${variant}.tar.gz`,
       kind: 'tar.gz',
+      backend: vulkan ? 'vulkan' : 'cpu',
     }
   }
   return null
@@ -431,12 +508,17 @@ function runtimeAsset() {
 /** Is a usable `llama-server` already installed? */
 function runtimeStatus() {
   const bin = serverBinaryPath()
+  const asset = runtimeAsset()
+  const wantsVulkan = asset?.backend === 'vulkan'
+  const installedVulkan = runtimeHasVulkan()
   return {
-    installed: existsSync(bin),
+    installed: existsSync(bin) && (!wantsVulkan || installedVulkan),
     build: LLAMA_CPP_BUILD,
     path: bin,
-    asset: runtimeAsset(),
-    supported: runtimeAsset() !== null,
+    asset,
+    backend: asset?.backend ?? 'cpu',
+    installedBackend: installedVulkan ? 'vulkan' : 'cpu',
+    supported: asset !== null,
   }
 }
 
@@ -541,6 +623,8 @@ async function downloadFile(url, destPath, onProgress) {
  * half-extracted runtime behind.
  */
 async function installRuntime(onProgress) {
+  // Replacing the runtime while llama-server is running would break it.
+  if (server.proc && server.proc.exitCode === null) await stopServer()
   const asset = runtimeAsset()
   if (!asset) {
     throw new Error(
@@ -1032,7 +1116,7 @@ async function startServer(modelId, options = {}) {
   const ctx = Math.min(Math.max(2048, Number(options.contextLength) || 32768), 262144)
   const threads = Math.max(
     1,
-    Math.min(Number(options.threads) || os.cpus().length || 4, 64),
+    Math.min(Number(options.threads) || physicalCores() || 4, 64),
   )
 
   const args = [
@@ -1046,8 +1130,16 @@ async function startServer(modelId, options = {}) {
     // server reports through /v1/models, no matter how the file is named.
     '--alias', 'local',
   ]
-  if (options.gpuLayers !== undefined && options.gpuLayers !== null) {
-    args.push('--n-gpu-layers', String(Math.max(0, Number(options.gpuLayers) || 0)))
+  const requestedLayers =
+    options.gpuLayers !== undefined && options.gpuLayers !== null
+      ? Number(options.gpuLayers) || 0
+      : hasGpu()
+        // Conservative partial offload: fits an 8 GB card even with a large
+        // context, while still moving most compute off the CPU.
+        ? Number(process.env.NEO_GPU_LAYERS) || 16
+        : 0
+  if (requestedLayers > 0) {
+    args.push('--n-gpu-layers', String(Math.min(999, Math.max(0, requestedLayers))))
   }
   if (options.jinja) args.push('--jinja')
 

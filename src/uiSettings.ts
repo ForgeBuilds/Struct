@@ -3,17 +3,9 @@
  * Check the LICENSE in the GitHub repo (https://github.com/forgebuilds/Struct) for more information on permissions to use this code.
  */
 import { invoke, isNativeRuntime } from "./native";
-import { DEFAULT_SEASONAL_THEME_ID, resolveSeasonalTheme, SEASONAL_THEMES } from "./themes/registry";
-import type { SeasonalPaletteMode, SeasonalThemeMode } from "./themes/seasonal/types";
 
 export interface UiSettings {
   themeId: string;
-  seasonalThemeMode: SeasonalThemeMode;
-  /** Which seasonal theme is used when the mode is "on". */
-  seasonalThemeId: string;
-  /** Per-seasonal-theme surface choice; missing means "auto". */
-  seasonalPalettes: Record<string, SeasonalPaletteMode>;
-  seasonalDecorations: boolean;
   language: string;
   customBackground: string | null;
 
@@ -130,15 +122,6 @@ export function getLanguageCode(language: string | null | undefined): string {
 
 export const DEFAULT_UI_SETTINGS: UiSettings = {
   themeId: "neo",
-  seasonalThemeMode: "on",
-  seasonalThemeId: DEFAULT_SEASONAL_THEME_ID,
-  seasonalPalettes: {
-    // Autumn and Thanksgiving ship with the cream/amber surface the user
-    // preferred; Christmas and Halloween follow the app appearance.
-    fall: "light",
-    thanksgiving: "light",
-  },
-  seasonalDecorations: true,
   language: "English",
   customBackground: null,
   bgBrightness: 0,
@@ -205,31 +188,6 @@ export async function loadUiSettings(): Promise<UiSettings> {
     // resolve — fall back to the default palette.
     if (typeof merged.themeId !== "string" || !THEMES.some((t) => t.id === merged.themeId)) {
       merged.themeId = DEFAULT_UI_SETTINGS.themeId;
-    }
-    if (!["auto", "on", "off"].includes(merged.seasonalThemeMode)) {
-      merged.seasonalThemeMode = DEFAULT_UI_SETTINGS.seasonalThemeMode;
-    }
-    if (
-      typeof merged.seasonalThemeId !== "string" ||
-      !SEASONAL_THEMES.some((theme) => theme.id === merged.seasonalThemeId)
-    ) {
-      merged.seasonalThemeId = DEFAULT_UI_SETTINGS.seasonalThemeId;
-    }
-    const rawPalettes = (merged as { seasonalPalettes?: unknown }).seasonalPalettes;
-    const validPalettes: Record<string, SeasonalPaletteMode> = {
-      ...DEFAULT_UI_SETTINGS.seasonalPalettes,
-    };
-    if (rawPalettes && typeof rawPalettes === "object" && !Array.isArray(rawPalettes)) {
-      for (const theme of SEASONAL_THEMES) {
-        const value = (rawPalettes as Record<string, unknown>)[theme.id];
-        if (value === "auto" || value === "light" || value === "dark") {
-          validPalettes[theme.id] = value;
-        }
-      }
-    }
-    merged.seasonalPalettes = validPalettes;
-    if (typeof merged.seasonalDecorations !== "boolean") {
-      merged.seasonalDecorations = DEFAULT_UI_SETTINGS.seasonalDecorations;
     }
     if (typeof merged.language !== "string" || !LANGUAGE_OPTIONS.includes(merged.language as (typeof LANGUAGE_OPTIONS)[number])) {
       merged.language = DEFAULT_UI_SETTINGS.language;
@@ -521,9 +479,8 @@ export function resolveThemeVars(s: UiSettings): Record<string, string> {
   };
 }
 
-export function applyUiSettings(s: UiSettings, date = new Date()): void {
+export function applyUiSettings(s: UiSettings): void {
   const vars = resolveThemeVars(s);
-  const seasonalTheme = resolveSeasonalTheme(s.seasonalThemeMode, date, s.seasonalThemeId);
   for (const [k, v] of Object.entries(vars)) {
     document.documentElement.style.setProperty(k, v);
   }
@@ -548,27 +505,10 @@ export function applyUiSettings(s: UiSettings, date = new Date()): void {
     "--history-sidebar-width",
     `${Number.isFinite(historyWidth) ? Math.max(240, Math.min(480, historyWidth)) : 320}px`,
   );
-  // Per-theme palette: "auto" follows the app appearance, while "light" and
-  // "dark" force the seasonal surface (and its matching code tokens).
-  const seasonalPalette = seasonalTheme
-    ? s.seasonalPalettes?.[seasonalTheme.id] ?? "auto"
-    : "auto";
-  const seasonalMode =
-    seasonalPalette === "light"
-      ? "light"
-      : seasonalPalette === "dark"
-        ? "dark"
-        : isDarkColor(vars["--bg-base"])
-          ? "dark"
-          : "light";
-  document.documentElement.dataset.themeMode = seasonalMode;
-  if (seasonalTheme) {
-    document.documentElement.dataset.seasonalTheme = seasonalTheme.id;
-  } else {
-    delete document.documentElement.dataset.seasonalTheme;
-  }
-  document.documentElement.dataset.seasonalDecorations =
-    s.seasonalDecorations ? "1" : "0";
+  // Drives `color-scheme` (native widgets) and light/dark-only CSS.
+  document.documentElement.dataset.themeMode = isDarkColor(vars["--bg-base"])
+    ? "dark"
+    : "light";
 }
 
 

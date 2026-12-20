@@ -91,6 +91,10 @@ export interface LlamaCppRuntimeStatus {
   asset: { name: string; url: string; kind: "tar.gz" | "zip" } | null;
   /** False when no official build exists for this platform/architecture. */
   supported: boolean;
+  /** Preferred backend for this machine (vulkan when a GPU is usable). */
+  backend?: "vulkan" | "cpu" | "metal";
+  /** Backend of the currently installed runtime. */
+  installedBackend?: "vulkan" | "cpu";
 }
 
 /** A model that was downloaded into the local model directory. */

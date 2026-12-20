@@ -123,6 +123,31 @@ export async function listLocalModels(): Promise<LocalModelInfo[]> {
 }
 
 /**
+ * Match a saved model name against what Ollama actually serves.
+ *
+ * Older saves (or hand-typed names) often omit the namespace that Ollama
+ * requires, e.g. `llama-3.1-8b-instruct-abliterated:latest` while the pulled
+ * model is `richardyoung/llama-3.1-8b-instruct-abliterated:latest`. An exact
+ * match wins; otherwise a unique namespace-insensitive match is used.
+ */
+export function resolveOllamaModelName(
+  requested: string,
+  available: LocalModelInfo[],
+): string | null {
+  const want = requested.trim();
+  if (!want) return null;
+  const names = available.map((m) => m.name);
+  if (names.includes(want)) return want;
+  const wantTagged = want.includes(":") ? want : `${want}:latest`;
+  if (names.includes(wantTagged)) return wantTagged;
+  const short = (name: string) => name.split("/").pop() ?? name;
+  const matches = names.filter(
+    (name) => short(name) === wantTagged || short(name) === want || name.endsWith(`/${wantTagged}`),
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/**
  * Pull a model from the Ollama registry.
  */
 export async function pullLocalModel(modelName: string): Promise<boolean> {

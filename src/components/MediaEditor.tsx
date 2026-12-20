@@ -30,6 +30,7 @@ import {
   type MediaEditorVideoState,
 } from "../mediaEditorState";
 import { IoPauseOutline, IoPlay } from "react-icons/io5";
+import TrimRange, { type TrimPoints } from "./TrimRange";
 
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"];
 const VIDEO_EXTS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
@@ -497,6 +498,8 @@ export default function MediaEditor({
       return 240;
     }
   });
+  /** Live trim drag from TrimRange; committed to the document on release. */
+  const [trimDraft, setTrimDraft] = useState<TrimPoints | null>(null);
   const [textDraft, setTextDraft] = useState("");
   const [pathDraft, setPathDraft] = useState("");
   const [pathOpen, setPathOpen] = useState(false);
@@ -2825,16 +2828,32 @@ export default function MediaEditor({
           >
             <div className={groupClass("trim")}>
             <div id="ed-vtrim" className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Trim</div>
-            <label className="block">
-              <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Start (s)</span><span className="tabular-nums">{vid.trimStartSecs.toFixed(2)}</span></span>
-              <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.trimStartSecs} aria-label="Trim start seconds" className="w-full"
-                onChange={(e) => setDoc({ ...vid, trimStartSecs: Math.min(Number(e.target.value), vid.trimEndSecs) })} />
-            </label>
-            <label className="block">
-              <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>End (s)</span><span className="tabular-nums">{vid.trimEndSecs.toFixed(2)}</span></span>
-              <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.trimEndSecs} aria-label="Trim end seconds" className="w-full"
-                onChange={(e) => setDoc({ ...vid, trimEndSecs: Math.max(Number(e.target.value), vid.trimStartSecs) })} />
-            </label>
+            <TrimRange
+              duration={vid.durationSecs}
+              minLength={0.1}
+              step={0.05}
+              value={trimDraft ?? [vid.trimStartSecs, vid.trimEndSecs]}
+              onChange={(points) => setTrimDraft(points)}
+              onCommit={(points) => {
+                setTrimDraft(null);
+                setDoc({
+                  ...vid,
+                  trimStartSecs: clamp(points[0], 0, vid.trimEndSecs),
+                  trimEndSecs: clamp(points[1], vid.trimStartSecs, vid.durationSecs),
+                });
+              }}
+              height={62}
+              bars={96}
+              showPreview={false}
+              showTimes
+              showRuler={false}
+              accentColor="var(--accent)"
+              inkColor="var(--text-primary)"
+              mutedColor="var(--text-faint)"
+              surfaceColor="var(--bg-panel)"
+              trackColor="var(--bg-base)"
+              ariaLabel="Trim clip range"
+            />
             <label className="block">
               <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Scrub (s)</span><span className="tabular-nums">{vid.currentSecs.toFixed(2)}</span></span>
               <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.currentSecs} aria-label="Scrub seconds" className="w-full"

@@ -53,11 +53,30 @@ function stripApiKey(s: AISettings): AISettings {
 /**
  * Settings
  */
+
+/** One-time fixes for settings written by older builds. */
+function migrateSettings(s: AISettings): AISettings {
+  // 32k context needs ~4 GB of KV cache for an 8B model, which spills out of
+  // an 8 GB GPU and makes local replies crawl. Shrink the old default once;
+  // the value stays fully user-editable in Settings → AI Providers.
+  if (s.localContextTokens === 32768) {
+    try {
+      if (!localStorage.getItem("neo.local-context-16k.v1")) {
+        localStorage.setItem("neo.local-context-16k.v1", "1");
+        return { ...s, localContextTokens: 16384 };
+      }
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  return s;
+}
+
 export async function loadSettings(): Promise<AISettings> {
   const raw = inTauri() ? await diskRead(SETTINGS_KEY) : lsRead(SETTINGS_KEY);
   if (!raw) return DEFAULT_SETTINGS;
   try {
-    return stripApiKey({ ...DEFAULT_SETTINGS, ...JSON.parse(raw) });
+    return migrateSettings(stripApiKey({ ...DEFAULT_SETTINGS, ...JSON.parse(raw) }));
   } catch {
     return DEFAULT_SETTINGS;
   }

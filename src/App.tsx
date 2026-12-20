@@ -59,7 +59,9 @@ import UpdateNotification from "../components/UpdateNotification";
 import QNA, { type QnaAnswer, type QnaQuestion } from "./utils/QNA";
 import AIComposer from "./components/ui/ai-prompt-composer";
 import BrowserPreview from "./components/BrowserPreview";
+import { Oval } from "react-loader-spinner";
 import MediaEditor from "./components/MediaEditor";
+import AgentRelay from "./components/AgentRelay";
 import {
   getMediaEditorApi,
   requestOpenMediaEditor,
@@ -99,8 +101,6 @@ import type { ProviderSpec } from "./providers";
 import { brandForAgent } from "./agentBrand";
 import type { ProviderId } from "./types";
 import AgenticActivity from "./components/AgenticActivity";
-import SeasonalEffects from "./components/seasonal/SeasonalEffects";
-import { resolveSeasonalTheme } from "./themes/registry";
 import {
   AGENTIC_PROMPT,
   activityId,
@@ -130,7 +130,7 @@ import {
 import { computeLineDiff } from "./diff";
 import { checkRateLimit, estimateTokens, recordUsage } from "./tokenUsage";
 import { resolveFsPath } from "./agentic";
-import { ensureOllamaReady, type LocalModelSelection } from "./localModels";
+import { ensureOllamaReady, listLocalModels, resolveOllamaModelName, type LocalModelSelection } from "./localModels";
 import { startServer as startLlamaCppServer } from "./llamacpp";
 import type { SectionId } from "./components/SettingsPanel";
 import {
@@ -363,6 +363,15 @@ function MessageAction({
   );
 }
 
+interface SwarmAgentView {
+  id: string;
+  name: string;
+  task?: string;
+  status: "running" | "done" | "failed";
+  tools: number;
+  desktop?: string;
+}
+
 export default function App() {
  useEffect(() => {
   const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
@@ -454,14 +463,20 @@ export default function App() {
   const [activities, setActivities] = useState<AgenticActivityType[]>([]);
   const [pendingApproval, setPendingApproval] =
     useState<AgenticActivityType | null>(null);
+  /** Live swarm roster for the Agent Relay card (filled by runSwarm events). */
+  const [swarmAgents, setSwarmAgents] = useState<SwarmAgentView[]>([]);
+  const [swarmSelected, setSwarmSelected] = useState("");
   // Clarifying question the agent is waiting on (rendered by <QNA>).
   const [pendingQuestion, setPendingQuestion] = useState<QnaQuestion | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Resolver for the pending destructive-tool approval dialog.
   const approvalRef = useRef<{
     id: string;
+    tool: string;
     resolve: (approved: boolean) => void;
   } | null>(null);
+  /** Tools the user allowed for the rest of this session via the approval gate. */
+  const sessionApprovedToolsRef = useRef<Set<string>>(new Set());
   // Resolver for the pending ask_user question.
   const questionRef = useRef<{
     id: string;
@@ -564,7 +579,19 @@ export default function App() {
   };
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
   const [activeEditorPath, setActiveEditorPath] = useState<string | null>(null);
-  const [mainView, setMainView] = useState<"chat" | "browser" | "media">("chat");
+  const [mainView, setMainView] = useState<"chat" | "browser" | "media" | "swarm">("chat");
+  const swarmRunning = swarmAgents.filter((agent) => agent.status === "running").length;
+  const selectedSwarmAgent =
+    swarmAgents.find((agent) => agent.id === swarmSelected) ?? null;
+  /** One combined permission preset for the composer dropdown. */
+  const permissionPreset =
+    settings.toolAllowance === "none"
+      ? "none"
+      : settings.toolAllowance === "read-only"
+        ? "read-only"
+        : settings.autoApproveTools
+          ? "full"
+          : "ask";
   // Chat / Browser / Editor switcher dropdown (portalled, so no stacking or
   // clipping issues from the header layout).
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -995,6 +1022,27 @@ export default function App() {
     };
   }, []);
 
+  // Repair a stale local model name against what Ollama actually serves.
+  // Example: a saved `my-model:latest` when the pulled model is namespaced
+  // `author/my-model:latest` → Ollama answers 404 "model not found".
+  useEffect(() => {
+    if (!restored || settings.provider !== "ollama" || !settings.model) return;
+    let alive = true;
+    void listLocalModels()
+      .then((models) => {
+        if (!alive) return;
+        const resolved = resolveOllamaModelName(settings.model, models);
+        if (!resolved || resolved === settings.model) return;
+        const next = { ...settings, model: resolved };
+        setSettings(next);
+        void saveSettings(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [restored, settings.provider, settings.model]);
+
   // Browser build only. In the desktop app the deep-link hook owns OAuth
   // callbacks (tokens arrive via `agenticcoder://`, never in the webview URL),
   // so this is a fast no-op there; see useDeepLinkAuth() below.
@@ -1394,7 +1442,7 @@ export default function App() {
         baseUrl = "http://127.0.0.1:11434";
       } else {
         await startLlamaCppServer(selection.modelId, {
-          contextLength: settings.localContextTokens ?? 32768,
+          contextLength: settings.localContextTokens ?? 16384,
         });
         provider = "llamacpp";
         model = "local";
@@ -1836,10 +1884,12 @@ export default function App() {
     }
   };
 
-  /** Approve a pending destructive tool call. */
-  const handleApproveTool = (id: string) => {
+  /** Approve a pending destructive tool call. `scope` = "session" remembers
+   *  the grant for this tool until the app closes. */
+  const handleApproveTool = (id: string, scope: "once" | "session" = "once") => {
     const pending = approvalRef.current;
     if (!pending || pending.id !== id) return;
+    if (scope === "session") sessionApprovedToolsRef.current.add(pending.tool);
     setPendingApproval(null);
     approvalRef.current = null;
     pending.resolve(true);
@@ -1855,10 +1905,10 @@ export default function App() {
   };
 
   /** Ask the user to approve a destructive tool call. */
-  const requestApproval = (id: string): Promise<boolean> =>
+  const requestApproval = (id: string, tool: string): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
       approvalRef.current?.resolve(false); // resolve any stale dialog
-      approvalRef.current = { id, resolve };
+      approvalRef.current = { id, tool, resolve };
     });
 
   /** Resolve the pending ask_user question (`null` = skipped/aborted). */
@@ -2053,6 +2103,12 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
       let msg = `API error (${res.status}): ${detail}`;
       if (res.status === 401 || res.status === 403) {
         msg += ` ${s.authErrorHint(res.status, settings)}`;
+      }
+      if (res.status === 404 && settings.provider === "ollama") {
+        const names = (await listLocalModels()).map((m) => m.name);
+        if (names.length > 0) {
+          msg += ` Ollama has: ${names.join(", ")}. Pick one in the model menu.`;
+        }
       }
 
       // Self-healing retries for two recoverable 400s:
@@ -2829,8 +2885,10 @@ MCP call rules:
           // went through the normal approval flow (or auto-approve), so the
           // children inherit that grant for the duration of the swarm.
           const swarm = {
-            run: (swarmArgs: Record<string, unknown>) =>
-              runSwarm(swarmArgs, {
+            run: (swarmArgs: Record<string, unknown>) => {
+              setSwarmAgents([]);
+              setSwarmSelected("");
+              return runSwarm(swarmArgs, {
                 settings: { ...settings, apiKey: apiKeyForRun },
                 workspaceRoot: effRoot,
                 editor: { ...editor, askUser: undefined },
@@ -2868,7 +2926,44 @@ MCP call rules:
                     },
                   };
                 },
-              }),
+                onEvent: (event) => {
+                  const id = `swarm-${event.index}`;
+                  if (event.type === "agent_start") {
+                    setSwarmAgents((prev) => [
+                      ...prev.filter((agent) => agent.id !== id),
+                      { id, name: event.role, task: event.task, status: "running", tools: 0 },
+                    ]);
+                    setSwarmSelected((prev) => prev || id);
+                  } else if (event.type === "agent_desktop") {
+                    setSwarmAgents((prev) =>
+                      prev.map((agent) =>
+                        agent.id === id ? { ...agent, desktop: event.desktop } : agent,
+                      ),
+                    );
+                  } else if (event.type === "agent_tool") {
+                    setSwarmAgents((prev) =>
+                      prev.map((agent) =>
+                        agent.id === id ? { ...agent, tools: agent.tools + 1 } : agent,
+                      ),
+                    );
+                  } else if (event.type === "agent_done") {
+                    setSwarmAgents((prev) =>
+                      prev.map((agent) =>
+                        agent.id === id
+                          ? { ...agent, status: event.ok ? "done" : "failed" }
+                          : agent,
+                      ),
+                    );
+                  } else if (event.type === "agent_error") {
+                    setSwarmAgents((prev) =>
+                      prev.map((agent) =>
+                        agent.id === id ? { ...agent, status: "failed" } : agent,
+                      ),
+                    );
+                  }
+                },
+              });
+            },
           };
           try {
             const result = await executeTool(call.name, args, effRoot, editor, swarm, undefined, { noVision: visionUnsupported(settings) });
@@ -2936,7 +3031,9 @@ MCP call rules:
           const id = activityIds.get(key);
           if (!id) continue;
           let approved =
-            !isDestructive(call.name) || settings.autoApproveTools === true;
+            !isDestructive(call.name) ||
+            settings.autoApproveTools === true ||
+            sessionApprovedToolsRef.current.has(call.name);
           if (!approved) {
             setPendingApproval({
               id,
@@ -2945,7 +3042,7 @@ MCP call rules:
               status: "pending",
               messageIndex: responseMessageIndex,
             });
-            approved = await requestApproval(id);
+            approved = await requestApproval(id, call.name);
             setPendingApproval(null);
           }
           if (!approved) {
@@ -3013,10 +3110,11 @@ MCP call rules:
           // for the user to approve before spawning it.
           let approved =
             settings.autoApproveTools === true ||
-            (toolAllowance === "read-only" && call.name === "spawn_agents");
+            (toolAllowance === "read-only" && call.name === "spawn_agents") ||
+            sessionApprovedToolsRef.current.has(call.name);
           if (!approved) {
             setPendingApproval({ id, tool: call.name, args: call.arguments, status: "pending", messageIndex: responseMessageIndex });
-            approved = await requestApproval(id);
+            approved = await requestApproval(id, call.name);
             setPendingApproval(null);
           }
           if (!approved) {
@@ -3273,12 +3371,6 @@ const handleAnimationComplete = () => {
   console.log('Animation completed!');
 };
 
-  const activeSeasonalTheme = resolveSeasonalTheme(
-    uiSettings.seasonalThemeMode,
-    new Date(),
-    uiSettings.seasonalThemeId,
-  );
-
   /** Real provider brand for the agent that is currently answering, so each
    *  message/thinking row can show the matching logo (OpenAI, Claude, …). */
   /** Per-message agent identity: prefers the snapshot stored on the message so
@@ -3299,7 +3391,6 @@ const handleAnimationComplete = () => {
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 
-        <SeasonalEffects themeId={activeSeasonalTheme?.id} />
         <InfoPanel isOpen={infoPanelOpen} onClose={() => setInfoPanelOpen(false)} />
         <PrivacyPolicy isOpen={privacyPolicyOpen} onClose={() => setPrivacyPolicyOpen(false)} />
         {/* Context-window breakdown — rendered at root (not inside the top
@@ -3481,7 +3572,13 @@ const handleAnimationComplete = () => {
                   }}
                   className="flex items-center gap-1 rounded bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
                 >
-                  {mainView === "chat" ? "Chat" : mainView === "browser" ? "Browser" : "Editor"}
+                  {mainView === "chat"
+                    ? "Chat"
+                    : mainView === "browser"
+                      ? "Browser"
+                      : mainView === "swarm"
+                        ? "Swarm"
+                        : "Editor"}
                   <span aria-hidden className="text-[8px] opacity-60">▼</span>
                 </button>
                 {viewMenuOpen &&
@@ -3500,7 +3597,8 @@ const handleAnimationComplete = () => {
                             ["chat", "Chat"],
                             ["browser", browserTabs.length ? `Browser · ${browserTabs.length}` : "Browser"],
                             ["media", "Editor"],
-                          ] as Array<["chat" | "browser" | "media", string]>
+                            ["swarm", swarmAgents.length ? `Swarm · ${swarmAgents.length}` : "Swarm"],
+                          ] as Array<["chat" | "browser" | "media" | "swarm", string]>
                         ).map(([view, label]) => (
                           <button
                             key={view}
@@ -3612,6 +3710,136 @@ const handleAnimationComplete = () => {
               onCloseTab={closeBrowserTab}
               onNavigateTab={navigateBrowserTab}
             />
+            {mainView === "swarm" && (
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <div className="mx-auto w-full max-w-3xl px-6 py-7">
+                  <div className="mb-5 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                        Agent swarm
+                      </p>
+                      <h2 className="mt-1 text-[16px] font-medium text-[var(--text-primary)]">
+                        Sub-agents working in parallel
+                      </h2>
+                      <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                        {swarmAgents.length === 0
+                          ? "No swarm is running"
+                          : swarmRunning > 0
+                            ? `${swarmRunning} running · ${swarmAgents.length} total`
+                            : `${swarmAgents.length} agent${swarmAgents.length === 1 ? "" : "s"} finished`}
+                      </p>
+                    </div>
+                    {swarmAgents.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSwarmAgents([]);
+                          setMainView("chat");
+                        }}
+                        className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
+
+                  {swarmAgents.length > 0 && (
+                  <div className="rounded-xl border border-(--border) bg-(--fill-0) p-3">
+                    <AgentRelay
+                      agents={swarmAgents.map((agent) => ({
+                        id: agent.id,
+                        name: agent.name,
+                        task:
+                          agent.status === "running"
+                            ? `${agent.tools} tool${agent.tools === 1 ? "" : "s"}`
+                            : agent.status === "done"
+                              ? "Done"
+                              : "Failed",
+                        color:
+                          agent.status === "done"
+                            ? "var(--success)"
+                            : agent.status === "failed"
+                              ? "var(--danger)"
+                              : "var(--accent)",
+                      }))}
+                      value={swarmSelected}
+                      onChange={setSwarmSelected}
+                      label="Swarm"
+                      showTasks
+                      width={420}
+                      className="mx-auto"
+                    />
+                  </div>
+                  )}
+
+                  {selectedSwarmAgent && (
+                    <div className="mt-4 rounded-lg border border-(--border) bg-(--fill-0) p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="min-w-0 truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {selectedSwarmAgent.name}
+                        </p>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] uppercase tracking-[0.08em] ${
+                            selectedSwarmAgent.status === "done"
+                              ? "bg-[color-mix(in_srgb,var(--success)_14%,transparent)] text-[var(--success)]"
+                              : selectedSwarmAgent.status === "failed"
+                                ? "bg-[color-mix(in_srgb,var(--danger)_14%,transparent)] text-[var(--danger)]"
+                                : "bg-(--accent-soft) text-(--accent)"
+                          }`}
+                        >
+                          {selectedSwarmAgent.status}
+                        </span>
+                      </div>
+                      {selectedSwarmAgent.task && (
+                        <p className="mt-1.5 text-[11.5px] leading-5 text-[var(--text-secondary)]">
+                          {selectedSwarmAgent.task}
+                        </p>
+                      )}
+                      <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] text-[var(--text-faint)]">
+                        <span className="rounded bg-(--fill-1) px-1.5 py-0.5">
+                          {selectedSwarmAgent.tools} tool
+                          {selectedSwarmAgent.tools === 1 ? "" : "s"} used
+                        </span>
+                        {selectedSwarmAgent.desktop && (
+                          <span className="rounded bg-(--fill-1) px-1.5 py-0.5">
+                            desktop {selectedSwarmAgent.desktop}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="mt-4 flex flex-col gap-1">
+                    {swarmAgents.map((agent) => (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        onClick={() => setSwarmSelected(agent.id)}
+                        className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition ${
+                          agent.id === swarmSelected ? "bg-(--fill-2)" : "hover:bg-(--fill-1)"
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            agent.status === "done"
+                              ? "bg-[var(--success)]"
+                              : agent.status === "failed"
+                                ? "bg-[var(--danger)]"
+                                : "animate-pulse bg-(--accent)"
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]">
+                          {agent.name}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-[var(--text-faint)]">
+                          {agent.tools} tools · {agent.status}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
             {mainView === "chat" && (
             <>
             <div
@@ -3799,8 +4027,18 @@ const handleAnimationComplete = () => {
                             </div>
                             {activities.filter((item) => item.messageIndex === index).length === 0 &&
                               pendingApproval?.messageIndex !== index && (
-                                <span className="flex h-[26px] items-center text-[12px] leading-[18px] text-[var(--text-muted)]">
-                                  <span className="agent-shimmer-text font-medium">
+                                <span className="flex h-[26px] items-center gap-1.5 text-[12px] leading-[18px] text-[var(--text-muted)]">
+                                  <Oval
+                                    height={14}
+                                    width={14}
+                                    color="var(--accent)"
+                                    secondaryColor="var(--fill-3)"
+                                    strokeWidth={2}
+                                    strokeWidthSecondary={2}
+                                    visible
+                                    ariaLabel="thinking"
+                                  />
+                                  <span className="font-medium">
                                     {t("app.thinking")}…
                                   </span>
                                 </span>
@@ -4022,26 +4260,35 @@ const handleAnimationComplete = () => {
                     title={t("app.toolAllowanceTitle")}
                   >
                     <span
-                      className={`h-1.5 w-1.5 rounded-full  bg-black ${
+                      className={`h-1.5 w-1.5 rounded-full ${
                         settings.toolAllowance === "none"
                           ? "bg-red-800"
                           : settings.toolAllowance === "read-only"
-                            ? "bg-transparent"
-                            : "bg-emerald-500"
+                            ? "bg-amber-500"
+                            : settings.autoApproveTools
+                              ? "bg-emerald-500"
+                              : "bg-amber-500"
                       }`}
                     />
                     <select
-                      aria-label={t("app.toolAllowance")}
-                      className="ui-select-ghost max-w-[145px]"
-                      value={settings.toolAllowance ?? "all"}
+                      aria-label={t("app.agentPermissions")}
+                      className="ui-select-ghost max-w-[160px]"
+                      value={permissionPreset}
                       onChange={(event) => {
                         const value = event.currentTarget.value;
-                        if (value === "all" || value === "read-only" || value === "none") {
-                          handleSaveSettings({ ...settings, toolAllowance: value });
+                        if (value === "full") {
+                          handleSaveSettings({ ...settings, toolAllowance: "all", autoApproveTools: true });
+                        } else if (value === "ask") {
+                          handleSaveSettings({ ...settings, toolAllowance: "all", autoApproveTools: false });
+                        } else if (value === "read-only") {
+                          handleSaveSettings({ ...settings, toolAllowance: "read-only", autoApproveTools: false });
+                        } else if (value === "none") {
+                          handleSaveSettings({ ...settings, toolAllowance: "none" });
                         }
                       }}
                     >
-                      <option value="all">{t("app.toolAll")}</option>
+                      <option value="full">{t("app.permFull")}</option>
+                      <option value="ask">{t("app.permAsk")}</option>
                       <option value="read-only">{t("app.toolReadOnly")}</option>
                       <option value="none">{t("app.toolNone")}</option>
                     </select>

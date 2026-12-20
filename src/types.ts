@@ -118,7 +118,7 @@ export const DEFAULT_SETTINGS: AISettings = {
   temperature: 0.7,
   autoApproveTools: false,
   toolAllowance: "all",
-  localContextTokens: 32768,
+  localContextTokens: 16384,
 };
 
 const STORAGE_KEY = "neochat.settings.v1";

@@ -21,11 +21,12 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { useTranslation } from "../i18n";
+import AgentGate from "./AgentGate";
 
 interface AgenticActivityProps {
   items: AgenticActivityType[];
   pending: AgenticActivityType | null;
-  onApprove: (id: string) => void;
+  onApprove: (id: string, scope?: "once" | "session") => void;
   onDeny: (id: string) => void;
 }
 
@@ -689,25 +690,20 @@ export default function AgenticActivity({
               );
             })}
           {pending && (
-            <div className="flex flex-wrap items-center gap-2 py-2 pr-1 pl-[56px] text-[12px]">
-              <span className="size-2 shrink-0 animate-pulse rounded-full bg-[var(--warning)]" aria-hidden />
-              <span className="mr-auto font-medium text-[var(--text-secondary)]">
-                {t("activity.waitingToUse", { tool: toolName(pending.tool) })}
-              </span>
-              <button
-                type="button"
-                onClick={() => onDeny(pending.id)}
-                className="rounded-full border border-(--border) px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
-              >
-                {t("activity.deny")}
-              </button>
-              <button
-                type="button"
-                onClick={() => onApprove(pending.id)}
-                className="rounded-full bg-[var(--text-primary)] px-3 py-1 text-[11px] font-medium text-[var(--bg-base)] transition-opacity hover:opacity-85"
-              >
-                {t("activity.approve")}
-              </button>
+            <div className="py-2 pl-[56px] pr-1">
+              <AgentGate
+                title={t("activity.waitingToUse", { tool: toolName(pending.tool) })}
+                description={t("activity.gateDesc")}
+                defaultScope="once"
+                width={348}
+                folderColor="var(--warning)"
+                surfaceColor="var(--bg-elevated)"
+                color="var(--text-primary)"
+                onDecision={(decision, scope) => {
+                  if (decision === "allow") onApprove(pending.id, scope);
+                  else if (decision === "deny") onDeny(pending.id);
+                }}
+              />
             </div>
           )}
           </div>

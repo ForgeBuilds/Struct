@@ -9,7 +9,7 @@
  *  - demo scaffolding (theme switcher, upgrade banner, tour, Pro modal) removed
  *  - wired to the host app's provider/model/effort/attachment APIs
  *  - shadcn-ish palette replaced with Struct's CSS variables so the composer
- *    follows every theme (dark, light, seasonal)
+ *    follows every theme (dark, light, custom)
  *  - the sparkle particle canvas from  the now deprecated`components/PromptBar.tsx` is kept: it
  *    fires at the highest effort level, exactly like the old bar.
  */
@@ -1149,7 +1149,7 @@ export default function AIComposer({
                       size={26}
                     />
                     <span className="flex min-w-0 items-baseline gap-1.5">
-                      <span className="truncate font-medium">{activeModel.name}</span>
+                      <span className="min-w-0 truncate font-medium">{activeModel.name}</span>
                       <span className="shrink-0 font-normal" style={{ color: "var(--aic-ink-2)" }}>
                         {activeEffort}
                       </span>
@@ -1180,7 +1180,7 @@ export default function AIComposer({
                 onClick={(event) => event.stopPropagation()}
                 className={`aic-glass-popover ${
                   modelMenuOpen ? "aic-popover-visible" : "aic-popover-hidden"
-                } absolute bottom-0 left-0 z-30 max-h-[min(380px,60vh)] w-[268px] overflow-y-auto rounded-[20px] p-2`}
+                } absolute bottom-0 left-0 z-30 max-h-[min(380px,60vh)] w-[268px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[20px] p-2 max-sm:left-auto max-sm:right-0`}
               >
                 <div
                   onMouseEnter={() => {
@@ -1384,7 +1384,7 @@ export default function AIComposer({
                 style={{ bottom: `${effortBottomOffsetPx}px` }}
                 className={`aic-glass-popover aic-effort-submenu-bridge ${
                   isEffortMenuVisible ? "aic-popover-visible" : "aic-popover-hidden"
-                } absolute left-[278px] z-30 w-[148px] rounded-[18px] p-2`}
+                } absolute z-30 w-[148px] rounded-[18px] p-2`}
               >
                 <div
                   className="px-2.5 py-1.5 text-[14.5px] font-medium tracking-[-0.011em]"
@@ -1684,6 +1684,11 @@ const STYLE = `
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  /* A long model name must truncate, not widen the control row and push the
+     other buttons onto a new line. */
+  max-width: min(240px, 46vw);
+  overflow: hidden;
+  white-space: nowrap;
   background: transparent;
   border: 1px solid transparent;
   color: var(--aic-ink);
@@ -1798,15 +1803,30 @@ const STYLE = `
 }
 
 .aic-popover-hidden {
-  opacity: 0;
-  transform: translateY(6px) scale(0.97);
-  pointer-events: none;
+  display: none;
 }
 
 .aic-popover-visible {
   opacity: 1;
   transform: translateY(0) scale(1);
   pointer-events: auto;
+  animation: aic-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.aic-effort-submenu-bridge {
+  left: 278px;
+}
+
+@media (max-width: 760px) {
+  /* Not enough room to the right of the model menu: open leftward instead. */
+  .aic-effort-submenu-bridge {
+    left: auto;
+    right: calc(100% + 10px);
+  }
+  .aic-effort-submenu-bridge::before {
+    left: auto;
+    right: -16px;
+  }
 }
 
 .aic-effort-submenu-bridge::before {

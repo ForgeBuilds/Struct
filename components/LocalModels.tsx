@@ -571,6 +571,15 @@ export default function LocalModels({ onClose, onSelectModel }: Props) {
                 {runtime && !runtime.supported && (
                   <p className="mb-0 mt-1 text-[var(--danger)]">{t("localModels.runtimeUnavailable")}</p>
                 )}
+                {runtime &&
+                  runtime.supported &&
+                  !runtime.installed &&
+                  runtime.backend === "vulkan" &&
+                  runtime.installedBackend === "cpu" && (
+                    <p className="mb-0 mt-1 text-[var(--text-muted)]">
+                      {t("localModels.runtimeGpuAvailable")}
+                    </p>
+                  )}
               </div>
               {runtime && !runtime.installed && runtime.supported && (
                 <button
