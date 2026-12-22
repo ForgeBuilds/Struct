@@ -147,6 +147,23 @@ class Input:
             time.sleep(0.04)
         return count
 
+    def drag(self, x1, y1, x2, y2, button):
+        btn = BUTTONS.get(button)
+        if btn is None:
+            raise ValueError('unknown button: %s' % button)
+        self.move(x1, y1)
+        time.sleep(0.03)
+        press(self.pointer, btn, True)
+        sync(self.pointer)
+        steps = 14
+        for i in range(1, steps + 1):
+            t = i / steps
+            self.move(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+            time.sleep(0.012)
+        press(self.pointer, btn, False)
+        sync(self.pointer)
+        return x2, y2
+
     def scroll(self, dy, dx):
         if dy:
             emit(self.pointer, EV_REL, REL_WHEEL, max(-127, min(127, int(dy))))
@@ -261,6 +278,9 @@ def main():
             elif op == 'click':
                 count = dev.click(str(msg.get('button', 'left')).lower(), msg.get('count', 1))
                 res = {'ok': True, 'count': count}
+            elif op == 'drag':
+                x, y = dev.drag(msg.get('x1', 0), msg.get('y1', 0), msg.get('x2', 0), msg.get('y2', 0), str(msg.get('button', 'left')).lower())
+                res = {'ok': True, 'x': x, 'y': y}
             elif op == 'scroll':
                 dy, dx = dev.scroll(msg.get('dy', 0), msg.get('dx', 0))
                 res = {'ok': True, 'dy': dy, 'dx': dx}

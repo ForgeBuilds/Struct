@@ -62,6 +62,7 @@ import BrowserPreview from "./components/BrowserPreview";
 import { Oval } from "react-loader-spinner";
 import MediaEditor from "./components/MediaEditor";
 import AgentRelay from "./components/AgentRelay";
+import {BorderBeam} from "border-beam";
 import {
   getMediaEditorApi,
   requestOpenMediaEditor,
@@ -398,6 +399,13 @@ export default function App() {
     result: UpdateCheckResult;
     dismissedAt: number | null;
   } | null>(null);
+  /** Feedback for manual "Check for Updates…" runs. */
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!updateStatus) return;
+    const timer = window.setTimeout(() => setUpdateStatus(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [updateStatus]);
 
   /** Ask the releases feed whether a newer build exists and surface the banner
    *  when one does. `force` clears any earlier dismissal, so a manual
@@ -408,11 +416,22 @@ export default function App() {
     try {
       if (force) clearDismissedUntil();
       const current = await APP_VERSION;
+      if (force) setUpdateStatus(t("update.checking"));
       const result = await checkForUpdate(current);
       if (!result.isUpdateAvailable) {
         setUpdateNotification(null);
+        if (force) {
+          setUpdateStatus(
+            result.error
+              ? result.stale
+                ? t("update.stale")
+                : t("update.checkFailed")
+              : t("update.upToDate", { version: current }),
+          );
+        }
         return;
       }
+      if (force) setUpdateStatus(null);
       // A release the user already dismissed stays hidden until something
       // newer ships — otherwise the banner would nag on every launch.
       const dismissed = force ? null : dismissedUntil();
@@ -420,8 +439,9 @@ export default function App() {
       setUpdateNotification({ result, dismissedAt: Date.now() });
     } catch {
       // Best-effort: a failed check leaves the previous state untouched.
+      if (force) setUpdateStatus(t("update.checkFailed"));
     }
-  }, []);
+  }, [t]);
 
   // One background check on startup so the banner shows up on its own —
   // the user should not have to go looking in the Help menu for it.
@@ -440,6 +460,17 @@ export default function App() {
   const [message, setMessage] = useState("");
   const effortTokensRef = useRef(outputTokensForEffort("Medium"));
   const [messages, setMessages] = useState<Message[]>([]);
+  // Continuous voice conversation: listen → transcribe → send → speak → listen.
+  const [voiceMode, setVoiceMode] = useState(false);
+  const voiceModeRef = useRef(false);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceBusyRef = useRef(false);
+  const messagesRef = useRef<Message[]>([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
   // Exact prompt-token count the provider reported for the most recent round of
   // THIS conversation (0 = not measured yet → fall back to the char estimate).
   // Kept in component state, so it survives switching provider/model mid-chat.
@@ -1930,15 +1961,17 @@ export default function App() {
     runId?: number,
     apiKeyOverride?: string,
   ): Promise<StreamRoundResult> => {
-    const effectiveSettings: AISettings = {
-      ...settings,
+    const identityProvider = modelOverride?.provider ?? settings.provider;
+    const identityModel = modelOverride?.model ?? settings.model;
+    const runtimeIdentity = `\n\nRuntime identity: you are the model "${identityModel || "unknown"}" served by the provider "${identityProvider}" inside Struct. If asked which model or provider you are, answer with exactly these values; never claim to be a different model.`;
+    const effectiveSettings: AISettings = {      ...settings,
       ...(apiKeyOverride !== undefined ? { apiKey: apiKeyOverride } : {}),
       ...(modelOverride
         ? { provider: modelOverride.provider, model: modelOverride.model }
         : {}),
       ...(agentic
         ? {
-            systemPrompt: `${settings.systemPrompt}
+            systemPrompt: `${settings.systemPrompt}${runtimeIdentity}
 
 ${AGENTIC_PROMPT}${settings.toolAllowance === "read-only" ? `
 
@@ -1948,7 +1981,7 @@ ${promptSuffix}` : ""}`,
           }
         : settings.toolAllowance === "none"
           ? {
-              systemPrompt: `${settings.systemPrompt}
+              systemPrompt: `${settings.systemPrompt}${runtimeIdentity}
 
 Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have used them. Answer only from the conversation and supplied context.`,
             }
@@ -2098,6 +2131,9 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
         if (names.length > 0) {
           msg += ` Ollama has: ${names.join(", ")}. Pick one in the model menu.`;
         }
+      }
+      if ((res.status === 404 || res.status === 410) && settings.provider === "nvidia") {
+        msg += ` NVIDIA NIM rejected the model "${settings.model}" (retired or unavailable). Pick a current model at build.nvidia.com; the base URL should be https://integrate.api.nvidia.com/v1.`;
       }
 
       // Self-healing retries for two recoverable 400s:
@@ -2333,6 +2369,151 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
       nativeCalls: nativeAccToCalls(nativeAcc),
       usageIn: sawUsage && usageIn > 0 ? usageIn : 0,
     };
+  };
+
+  /** Speak an assistant reply (markdown stripped) and resolve when done. */
+  const speakVoiceReply = (text: string) =>
+    new Promise<void>((resolve) => {
+      const clean = text
+        .replace(/```[\s\S]*?```/g, " Code block. ")
+        .replace(/\[(.*?)\]\(.*?\)/g, "$1")
+        .replace(/[*#_`>]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 1600);
+      if (!clean || !("speechSynthesis" in window)) {
+        resolve();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(clean);
+      utterance.onend = () => resolve();
+      utterance.onerror = () => resolve();
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    });
+
+  /** Transcribe one recorded segment, send it, speak the answer, listen again. */
+  const handleVoiceSegment = async (mimeType: string) => {
+    if (voiceBusyRef.current) return;
+    voiceBusyRef.current = true;
+    try {
+      const blob = new Blob(voiceChunksRef.current, { type: mimeType || "audio/webm" });
+      voiceChunksRef.current = [];
+      if (blob.size < 1200) return;
+      const text = (await transcribeRecording(blob)).trim();
+      if (!text || !voiceModeRef.current) return;
+      await sendMessage(text);
+      // Let React flush the reply before reading it back.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const lastReply = [...messagesRef.current].reverse().find((entry) => entry.role === "assistant");
+      if (lastReply?.content && voiceModeRef.current) {
+        await speakVoiceReply(lastReply.content);
+      }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      voiceBusyRef.current = false;
+      if (voiceModeRef.current) void startVoiceSegment();
+    }
+  };
+
+  /** Record until the user stops speaking (or 15s), then hand it off. */
+  const startVoiceSegment = async () => {
+    if (!voiceModeRef.current || voiceBusyRef.current) return;
+    const stream = voiceStreamRef.current;
+    if (!stream) return;
+    if (typeof MediaRecorder === "undefined") {
+      setError("Recording isn't supported in this build.");
+      return;
+    }
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    voiceChunksRef.current = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) voiceChunksRef.current.push(event.data);
+    };
+    recorder.onstop = () => {
+      void handleVoiceSegment(recorder.mimeType);
+    };
+    voiceRecorderRef.current = recorder;
+    recorder.start();
+
+    const audioContext = new AudioContext();
+    const source = audioContext.createMediaStreamSource(stream);
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+    const startedAt = performance.now();
+    let spoke = false;
+    let silenceSince = 0;
+    const tick = () => {
+      if (!voiceModeRef.current || voiceRecorderRef.current !== recorder) {
+        void audioContext.close();
+        return;
+      }
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (const value of data) {
+        const normalized = (value - 128) / 128;
+        sum += normalized * normalized;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const now = performance.now();
+      if (rms > 0.035) {
+        spoke = true;
+        silenceSince = 0;
+      } else if (spoke) {
+        if (!silenceSince) silenceSince = now;
+        if (now - silenceSince > 1100) {
+          try { recorder.stop(); } catch { /* already stopped */ }
+          void audioContext.close();
+          return;
+        }
+      }
+      // Nothing said for 4s: stop without sending the silence.
+      if (!spoke && now - startedAt > 4000) {
+        try { recorder.stop(); } catch { /* already stopped */ }
+        void audioContext.close();
+        return;
+      }
+      if (now - startedAt > 15000) {
+        try { recorder.stop(); } catch { /* already stopped */ }
+        void audioContext.close();
+        return;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+
+  const toggleVoiceMode = async () => {
+    if (voiceModeRef.current) {
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      try { voiceRecorderRef.current?.stop(); } catch { /* already stopped */ }
+      voiceRecorderRef.current = null;
+      voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+      voiceStreamRef.current = null;
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      voiceModeRef.current = true;
+      setVoiceMode(true);
+      await startVoiceSegment();
+    } catch (error) {
+      setError(
+        `Microphone unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   };
 
   const sendMessage = async (
@@ -3442,6 +3623,14 @@ const handleAnimationComplete = () => {
             onDismiss={handleDismissUpdate}
           />
         )}
+        {updateStatus && (
+          <div
+            role="status"
+            className="panel-in fixed bottom-4 left-1/2 z-[95] -translate-x-1/2 rounded-lg border border-(--border) bg-(--bg-elevated) px-3.5 py-2 text-[11.5px] text-(--text-secondary) shadow-lg"
+          >
+            {updateStatus}
+          </div>
+        )}
         <Tab2 isOpen={Tab2Open} onClose={() => setTab2Open(false)} />
         {settingsOpen && (
         <SettingsPanel
@@ -3844,10 +4033,11 @@ const handleAnimationComplete = () => {
               data-debug="chat-scroll"
             >
               {messages.length === 0 ? (
-                <div className="relative flex min-h-full items-center justify-center px-6">
+                <div className="relative flex min-h-full items-center justify-center px-6 my-4">
                   <div className="msg-in relative z-0 w-full pb-24 text-center" data-debug="welcome-wrap">
+                     
                      <BlurText
-                          text="Ready to start working?"
+                          text="Your wish is my command"
                           effect="blur"
                           animateBy="letters"
                           direction="top"
@@ -3864,20 +4054,22 @@ const handleAnimationComplete = () => {
                         />
                     
 
-                    <div className="mx-auto mt-2 w-full max-w-lg grid grid-cols-2 gap-3 text-left">
+                    <div className="mx-auto mt-2 w-full max-w-lg grid grid-cols-2 gap-3 text-left py-10 ">
                       
                       <button
                         type="button"
                         onClick={() => {
                           void openWorkspaceFolder();
                         }}
-                        className="rounded-xl border border-transparent bg-(--fill-1) px-3.5 py-2.5 text-left transition hover:border-(--border) hover:bg-(--fill-2)"
+                        className="rounded-xl border border-transparent bg-(--fill-2) px-3.5 py-2.5 text-left transition  hover:bg-(--fill-3)"
                       >
                         <span className="block text-[12.5px] text-[var(--text-primary)]">
                           Open a folder</span>
                         <span className="mt-0.5 block text-[11.5px] leading-4 text-[var(--text-muted)]">
                           Start work on a project</span>
                       </button>
+                    
+                      
                       {[
                         {
                           label: "Summarize my project",
@@ -3895,11 +4087,12 @@ const handleAnimationComplete = () => {
                           prompt: "Write a new feature in my code",
                         },
                       ].map((card) => (
+                        // <BorderBeam size=  "line">
                         <button
                           key={card.label}
                           type="button"
                           onClick={() => setMessage(card.prompt)}
-                          className="rounded-xl bg-(--fill-1) px-3.5 py-2.5 text-left transition hover:border-(--border) hover:bg-(--fill-2)"
+                          className="rounded-xl bg-(--fill-2) px-3.5 py-2.5 text-left transition hover:border-(--border) hover:bg-(--fill-3)"
                         >
                            <span className="block text-[12.5px] text-[var(--text-primary)]">
                             {card.label}
@@ -3937,6 +4130,7 @@ const handleAnimationComplete = () => {
                           focusOnHover={false}
                         />*/}</span>
                         </button>
+                        // </BorderBeam>
                       ))}
                     </div>
 
@@ -4265,6 +4459,7 @@ const handleAnimationComplete = () => {
                     />
                   </div>
                 </div>
+                <BorderBeam size = "line" className="overflow-visible!">
                       <AIComposer
                   prefill={message}
                   onPrefillConsumed={() => setMessage("")}
@@ -4302,8 +4497,11 @@ const handleAnimationComplete = () => {
                   defaultEffort={uiSettings.defaultEffort || "Medium"}
                   ctrlEnterToSend={uiSettings.enterToSend === false}
                   maxInputHeight={uiSettings.composerMaxHeight}
+                  voiceMode={voiceMode}
+                  onToggleVoice={() => void toggleVoiceMode()}
                   className="w-full"
                 />
+                </BorderBeam>
                 <div className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-[var(--text-faint)]">
                   <span>{t("app.keyboardHint")}</span>
                   <span>{t("agent.verifyInfo")}</span>

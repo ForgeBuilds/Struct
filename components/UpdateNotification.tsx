@@ -104,14 +104,19 @@ export default function UpdateNotification({
           <p className="mt-1 text-[11.5px] leading-4 text-[var(--text-muted)]">
             {t("update.readyToInstall")}
           </p>
+          {result.stale && (
+            <p className="mt-0.5 text-[10.5px] leading-4 text-[var(--text-faint)]">
+              {t("update.stale")}
+            </p>
+          )}
         </div>
 
         {/* Actions */}
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={handleDownload}
-            disabled={downloading || launching || !result.downloadUrl}
+            onClick={result.downloadUrl ? handleDownload : handleOpenReleases}
+            disabled={downloading || launching}
             className="flex h-7 items-center gap-1.5 rounded-md bg-(--text-primary) px-2.5 py-1 text-[12px] font-medium text-(--bg-base) transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {downloading && (
@@ -123,8 +128,8 @@ export default function UpdateNotification({
               <span className="text-[12px]">{t("update.downloading")}</span>
             ) : (
               <>
-                <IoDownload size={12} />
-                <span>{t("update.install")}</span>
+                {result.downloadUrl ? <IoDownload size={12} /> : <IoOpenOutline size={12} />}
+                <span>{result.downloadUrl ? t("update.install") : t("update.openRelease")}</span>
               </>
             )}
           </button>

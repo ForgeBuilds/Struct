@@ -428,6 +428,117 @@ async function click(args) {
   return { ok: true, pointer, button, count }
 }
 
+async function atspi(args, op) {
+  const script = join(__dirname, 'computerUseAtspi.py')
+  if (!existsSync(script)) throw new Error('The accessibility helper is missing.')
+  const payload = JSON.stringify({ op, ...args })
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn('python3', [script], { stdio: ['pipe', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      try { child.kill() } catch {}
+      reject(new Error('The accessibility helper timed out'))
+    }, 15000)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(new Error('Could not start python3: ' + error.message))
+    })
+    child.on('close', () => {
+      clearTimeout(timer)
+      try { resolve(JSON.parse(stdout.trim())) } catch {
+        reject(new Error(stderr.trim() || 'The accessibility helper returned no JSON'))
+      }
+    })
+    child.stdin.end(payload)
+  })
+  if (!result || result.ok !== true) {
+    throw new Error(result && result.error ? result.error : 'The accessibility helper failed')
+  }
+  return result
+}
+
+async function uiTree(args) {
+  return atspi(args, 'tree')
+}
+
+async function clickElement(args) {
+  // Move the visible pointer onto the element first, then click it there.
+  const located = await atspi(args, 'locate').catch(() => null)
+  if (located && located.bounds) {
+    const cx = located.bounds.x + located.bounds.width / 2
+    const cy = located.bounds.y + located.bounds.height / 2
+    await moveTo(cx, cy)
+    const button = ['left', 'right', 'middle'].includes(String(args.button))
+      ? String(args.button)
+      : 'left'
+    await send({ op: 'click', button, count: 1 })
+    return {
+      ok: true,
+      role: located.role,
+      name: located.name,
+      bounds: located.bounds,
+      actions: located.actions,
+      pointer: lastPointer,
+      clicked: 'pointer',
+    }
+  }
+  // No bounds: fall back to the element's accessibility action.
+  const result = await atspi(args, 'click')
+  return { ...result, clicked: result.action ? 'action' : 'none' }
+}
+
+async function sequence(args) {
+  const actions = Array.isArray(args.actions) ? args.actions.slice(0, 24) : []
+  if (!actions.length) throw new Error('sequence needs at least one action')
+  const results = []
+  for (const action of actions) {
+    const type = String((action && action.type) || '').toLowerCase()
+    try {
+      if (type === 'move') results.push(await move(action))
+      else if (type === 'click') results.push(await click(action))
+      else if (type === 'scroll') results.push(await scroll(action))
+      else if (type === 'type') results.push(await typeText(action))
+      else if (type === 'key') results.push(await keyCombo(action))
+      else if (type === 'drag') results.push(await drag(action))
+      else if (type === 'wait') {
+        const ms = Math.max(0, Math.min(5000, Math.round(Number(action.ms) || 500)))
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        results.push({ ok: true, waited: ms })
+      } else {
+        results.push({ ok: false, error: 'unknown action: ' + type })
+        break
+      }
+      const last = results[results.length - 1]
+      if (last && last.ok === false) break
+    } catch (error) {
+      results.push({ ok: false, error: error && error.message ? error.message : String(error) })
+      break
+    }
+  }
+  return { ok: true, results }
+}
+
+async function closeApp(args) {
+  return atspi(args, 'close_window')
+}
+
+async function drag(args) {
+  if (args.x1 === undefined || args.y1 === undefined || args.x2 === undefined || args.y2 === undefined) {
+    throw new Error('drag needs x1, y1, x2 and y2')
+  }
+  const from = pointToDevice(args.x1, args.y1)
+  const to = pointToDevice(args.x2, args.y2)
+  const button = ['left', 'right', 'middle'].includes(String(args.button)) ? String(args.button) : 'left'
+  await send({ op: 'drag', x1: from.ax, y1: from.ay, x2: to.ax, y2: to.ay, button })
+  lastPointer = { x: to.px, y: to.py }
+  return { ok: true, from: { x: from.px, y: from.py }, to: lastPointer, button }
+}
+
 async function scroll(args) {
   let pointer = { ...lastPointer }
   if (args.x !== undefined || args.y !== undefined) {
@@ -458,6 +569,13 @@ async function typeText(args) {
 async function keyCombo(args) {
   const key = typeof args.key === 'string' ? args.key.trim() : ''
   if (!key) throw new Error('key needs a key or combo, e.g. "ctrl+s"')
+  // These close whatever window has focus, and that is usually Struct itself.
+  const normalized = key.toLowerCase().replace(/\s+/g, '')
+  if (/(alt\+f4|ctrl\+q|super\+q)/.test(normalized)) {
+    throw new Error(
+      'Refusing to send a window-closing shortcut: Struct has focus and would close itself. Target the other app by name (e.g. pkill -f chrome) or ask the user to close it.',
+    )
+  }
   await send({ op: 'key', key })
   return { ok: true, key, pointer: { ...lastPointer } }
 }
@@ -510,12 +628,17 @@ async function screenshot(args = {}) {
   const thumb = size.width > 480 ? image.resize({ width: 480, quality: 'good' }) : image
   const thumbBuffer = thumb.toJPEG(72)
   const ext = format === 'png' ? 'png' : 'jpg'
-  const path =
-    typeof args.path === 'string' && args.path.trim()
+  // Live-view frames pass save:false so they never hit the disk.
+  const save = args.save !== false
+  const path = !save
+    ? null
+    : typeof args.path === 'string' && args.path.trim()
       ? args.path
       : join(await ensureShotDir(), `shot-${Date.now()}.${ext}`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, buffer)
+  if (path) {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, buffer)
+  }
   const mime = format === 'png' ? 'image/png' : 'image/jpeg'
 
   return {
@@ -530,7 +653,7 @@ async function screenshot(args = {}) {
     pointer: { ...lastPointer },
     capturedAt: new Date().toISOString(),
     note:
-      `Screenshot saved to ${path}. This image is ${size.width}x${size.height} pixels, ` +
+      (path ? `Screenshot saved to ${path}. ` : '') + `This image is ${size.width}x${size.height} pixels, ` +
       `but display ${displayIndex} is ${display.bounds.width}x${display.bounds.height} at origin ` +
       `(${display.bounds.x},${display.bounds.y}). The image may be downscaled: to convert a point ` +
       `seen at image pixel (ix,iy) to real screen coordinates, compute ` +
@@ -1420,6 +1543,25 @@ async function invoke(command, args = {}) {
       return move(a)
     case 'computer_click':
       return click(a)
+    case 'computer_sequence':
+      return sequence(a)
+    case 'virtual_sequence':
+      throw new Error('Sequences are not available on virtual desktops yet.')
+    case 'computer_close_app':
+      return closeApp(a)
+    case 'virtual_close_app':
+      throw new Error('Closing windows is not available on virtual desktops yet.')
+    case 'computer_ui_tree':
+      return uiTree(a)
+    case 'computer_click_element':
+      return clickElement(a)
+    case 'virtual_ui_tree':
+    case 'virtual_click_element':
+      throw new Error('The accessibility tree is not scoped to virtual desktops; use screenshots there.')
+    case 'computer_drag':
+      return drag(a)
+    case 'virtual_drag':
+      throw new Error('Dragging is not available on virtual desktops yet; use virtual_move and virtual_click.')
     case 'computer_scroll':
       return scroll(a)
     case 'computer_type':

@@ -51,8 +51,11 @@ interface OpenAiShape {
   choices?: Array<{
     delta?: {
       content?: string | Array<{ text?: string }>;
+      /** Reasoning models (GLM, Nemotron, …) stream their thoughts here. */
+      reasoning_content?: string;
+      reasoning?: string;
     };
-    message?: { content?: string };
+    message?: { content?: string; reasoning_content?: string };
   }>;
 }
 interface AnthropicShape {
@@ -666,9 +669,15 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
         : {}),
     }),
     extractDelta: (j) => {
-      return openAiDeltaText(j);
+      // Reasoning models may stream only reasoning_content before any answer.
+      const delta = (j as OpenAiShape)?.choices?.[0]?.delta;
+      const reasoning = delta?.reasoning_content ?? delta?.reasoning;
+      return openAiDeltaText(j) ?? (typeof reasoning === "string" && reasoning.length > 0 ? reasoning : null);
     },
-    extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
+    extractContent: (j) =>
+      (j as OpenAiShape)?.choices?.[0]?.message?.content ??
+      (j as OpenAiShape)?.choices?.[0]?.message?.reasoning_content ??
+      "",
     extractUsage: openAiUsage,
     validateAuth: (k) =>
       !k
@@ -761,12 +770,79 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       `Authentication failed (${status}). Check your Groq key at console.groq.com/keys.`,
   },
 
-  nvidia: {
-    id: "nvidia",
+  vercel: {
+    id: "vercel",
+    label: "Vercel AI Gateway",
+    note: "One key for many models through Vercel's OpenAI-compatible gateway.",
+    defaultBaseUrl: "https://ai-gateway.vercel.sh/v1",
+    defaultModel: "openai/gpt-4o-mini",
+    needsAuth: true,
+    authHeader: "Authorization",
+    authScheme: "bearer",
+    authQueryParam: null,
+    extraHeaders: {},
+    buildUrl: (s) => openAiCompatibleUrl(s.baseUrl),
+    buildBody: (s, history, opts) => ({
+      model: s.model,
+      messages: [{ role: "system", content: s.systemPrompt }, ...toOpenAiMessages(history)],
+      temperature: s.temperature,
+      max_tokens: opts?.maxOutputTokens,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(opts?.enableTools ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
+    }),
+    extractDelta: (j) => {
+      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
+      return typeof c === "string" && c.length > 0 ? c : null;
+    },
+    extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
+    validateAuth: (k) =>
+      !k
+        ? "A Vercel AI Gateway key is required (create one at vercel.com/dashboard → AI Gateway)."
+        : null,
+    authErrorHint: (status) =>
+      `Authentication failed (${status}). Check your Vercel AI Gateway key.`,
+  },
+
+  huggingface: {
+    id: "huggingface",
+    label: "Hugging Face",
+    note: "Inference Providers router with an OpenAI-compatible API.",
+    defaultBaseUrl: "https://router.huggingface.co/v1",
+    defaultModel: "meta-llama/Llama-3.1-8B-Instruct",
+    needsAuth: true,
+    authHeader: "Authorization",
+    authScheme: "bearer",
+    authQueryParam: null,
+    extraHeaders: {},
+    buildUrl: (s) => openAiCompatibleUrl(s.baseUrl),
+    buildBody: (s, history, opts) => ({
+      model: s.model,
+      messages: [{ role: "system", content: s.systemPrompt }, ...toOpenAiMessages(history)],
+      temperature: s.temperature,
+      max_tokens: opts?.maxOutputTokens,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(opts?.enableTools ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
+    }),
+    extractDelta: (j) => {
+      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
+      return typeof c === "string" && c.length > 0 ? c : null;
+    },
+    extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
+    validateAuth: (k) =>
+      !k
+        ? "A Hugging Face token is required (create one at huggingface.co/settings/tokens)."
+        : null,
+    authErrorHint: (status) =>
+      `Authentication failed (${status}). Check your Hugging Face token and Inference Providers permissions.`,
+  },
+
+  nvidia: {    id: "nvidia",
     label: "NVIDIA NIM",
-    note: "NVIDIA-hosted OpenAI-compatible inference API.",
+    note: "NVIDIA-hosted OpenAI-compatible inference API. Pick a model id from build.nvidia.com.",
     defaultBaseUrl: "https://integrate.api.nvidia.com/v1",
-    defaultModel: "",
+    defaultModel: "nvidia/nemotron-3.5-lightning-30b-a3b",
     needsAuth: true,
     authHeader: "Authorization",
     authScheme: "bearer",

@@ -33,7 +33,18 @@ async function nativeProviderFetch(url: string, init: RequestInit): Promise<Resp
   let unlisten: (() => void) | undefined;
   let closed = false;
   const pending: ProviderStreamEvent[] = [];
+  /** A provider that accepts the request but never streams would leave the
+   *  UI on the thinking indicator forever; abort after this much silence. */
+  const IDLE_TIMEOUT_MS = 120_000;
+  let idleTimer: number | undefined;
+  const clearIdle = () => {
+    if (idleTimer !== undefined) {
+      window.clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
   const cleanup = () => {
+    clearIdle();
     unlisten?.();
     unlisten = undefined;
     init.signal?.removeEventListener("abort", onAbort);
@@ -51,6 +62,7 @@ async function nativeProviderFetch(url: string, init: RequestInit): Promise<Resp
   };
   const handleEvent = (event: ProviderStreamEvent) => {
     if (closed || event.requestId !== requestId) return;
+    armIdle();
     if (!controller) {
       pending.push(event);
       return;
@@ -66,6 +78,17 @@ async function nativeProviderFetch(url: string, init: RequestInit): Promise<Resp
       return;
     }
     failStream(new Error(event.message || "The provider stream failed."));
+  };
+  const armIdle = () => {
+    clearIdle();
+    idleTimer = window.setTimeout(() => {
+      cancelNative();
+      failStream(
+        new Error(
+          `The provider sent no data for ${IDLE_TIMEOUT_MS / 1000}s. Check the model id and endpoint, then try again.`,
+        ),
+      );
+    }, IDLE_TIMEOUT_MS);
   };
   const onAbort = () => {
     cancelNative();
@@ -89,6 +112,7 @@ async function nativeProviderFetch(url: string, init: RequestInit): Promise<Resp
     }
 
     let response: NativeHttpResponse;
+    armIdle();
     try {
       const request = invoke<NativeHttpResponse>("http_fetch_stream", {
         url,
@@ -196,11 +220,16 @@ export async function checkProviderConnection(settings: AISettings): Promise<str
   }
   const history: Message[] = [{ role: "user", content: "Reply with OK." }];
   const request: Record<string, unknown> = {
-    ...(spec.buildBody(settings, history, { maxOutputTokens: 16 }) as Record<string, unknown>),
+    // Reasoning models can spend a tiny budget entirely on reasoning and
+    // return empty content, so leave room for an actual answer.
+    ...(spec.buildBody(settings, history, { maxOutputTokens: 64 }) as Record<string, unknown>),
     stream: false,
   };
   delete request.stream_options;
   let response: Response;
+  // Cold hosted models (and local runtimes) can take a while to answer the
+  // first probe; 20s aborted healthy connections.
+  const timeout = AbortSignal.timeout(60_000);
   try {
     response = await providerFetch(endpoint, {
       method: "POST",
@@ -209,11 +238,11 @@ export async function checkProviderConnection(settings: AISettings): Promise<str
         ...buildAuthHeaders(spec, settings.apiKey),
       },
       body: JSON.stringify(request),
-      signal: AbortSignal.timeout(20000),
+      signal: timeout,
     });
   } catch (error) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
-      throw new Error(`The request to ${endpoint} timed out after 20 seconds.`, {
+    if (timeout.aborted) {
+      throw new Error(`The request to ${endpoint} timed out after 60 seconds.`, {
         cause: error,
       });
     }
@@ -237,8 +266,16 @@ export async function checkProviderConnection(settings: AISettings): Promise<str
   } catch {
     throw new Error("The endpoint responded, but its response was not valid JSON.");
   }
-  if (!spec.extractContent(data).trim()) {
-    throw new Error("The endpoint responded, but returned no text. Check the model ID and API format.");
+  const text = spec.extractContent(data).trim();
+  if (!text) {
+    // A well-formed choice still proves the endpoint, key and model resolved;
+    // reasoning models may return empty content when the budget runs out.
+    const choices = (data as { choices?: unknown[] })?.choices;
+    if (!Array.isArray(choices) || choices.length === 0) {
+      throw new Error(
+        "The endpoint responded, but returned no choices. Check the model ID and API format.",
+      );
+    }
   }
   return `Connected to ${spec.label} (${settings.model}).`;
 }

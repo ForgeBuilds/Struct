@@ -30,6 +30,8 @@ import {
   type MediaEditorVideoState,
 } from "../mediaEditorState";
 import { IoPauseOutline, IoPlay } from "react-icons/io5";
+import MatteScrubSlider from "./ui/matte-scrub-slider";
+import { Slider as SliderNumberFlow } from "./ui/slider-number-flow";
 import TrimRange, { type TrimPoints } from "./TrimRange";
 
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"];
@@ -418,24 +420,19 @@ function DocSlider({
   onCommitEnd: () => void;
 }) {
   return (
-    <label className="block">
-      <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-        <span>{label}</span>
-        <span className="tabular-nums">{value}{unit}</span>
-      </span>
-      <input
-        type="range"
+    <div className="block">
+      <span className="text-[11px] text-[var(--text-secondary)]">{label}</span>
+      <SliderNumberFlow
+        value={[value]}
         min={min}
         max={max}
         step={step}
-        value={value}
-        aria-label={label}
-        className="w-full"
+        suffix={unit}
         onPointerDown={onCommitStart}
         onPointerUp={onCommitEnd}
-        onChange={(e) => onChange(Number(e.target.value))}
+        onValueChange={([next]) => onChange(next)}
       />
-    </label>
+    </div>
   );
 }
 
@@ -1976,7 +1973,7 @@ export default function MediaEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-(--bg-panel) rounded-2xl">
       {/* Menu bar: VS Code-style dropdowns keep the chrome to one compact row. */}
-      <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-(--border) px-2 py-1" role="menubar" aria-label="Editor menu">
+      <div className="flex shrink-0 flex-wrap items-center gap-0.5  px-2 py-1" role="menubar" aria-label="Editor menu">
         <EditorMenu label="File" open={openMenu === "file"} onToggle={() => setOpenMenu(openMenu === "file" ? null : "file")} onClose={() => setOpenMenu(null)} items={fileMenu} />
         <EditorMenu label="Edit" open={openMenu === "edit"} onToggle={() => setOpenMenu(openMenu === "edit" ? null : "edit")} onClose={() => setOpenMenu(null)} items={editMenu} />
         <EditorMenu label="View" open={openMenu === "view"} onToggle={() => setOpenMenu(openMenu === "view" ? null : "view")} onClose={() => setOpenMenu(null)} items={viewMenu} />
@@ -2051,13 +2048,12 @@ export default function MediaEditor({
                
               </div>
               <div>
-                <p className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">Media editor  v0.0.1</p>
+                <p className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">v0.0.1</p>
                 <p className="m-0 mt-1 text-[12px] leading-5 text-[var(--text-muted)]">
-                  Edit images and videos with the help of an agent 
-                  (not perfected yet and still in the works)
+                 not perfected yet but decent enough
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              {/* <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={() => void openKind("image")}
@@ -2072,7 +2068,7 @@ export default function MediaEditor({
                 >
                   Open video…
                 </button>
-              </div>
+              </div> */}
             </div>
           )}
           {img && (
@@ -2155,15 +2151,13 @@ export default function MediaEditor({
                 <button type="button" aria-label="Step back one frame" onClick={() => void seekVideo(vid.currentSecs - 1 / 30)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">−1f</button>
                 <button type="button" aria-label="Step forward one frame" onClick={() => void seekVideo(vid.currentSecs + 1 / 30)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">+1f</button>
                 <button type="button" aria-label="Go to start" onClick={() => void seekVideo(0)} className="rounded bg-(--fill-1) px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-(--fill-2)">|◀</button>
-                <input
-                  type="range"
-                  min={0}
+                <MatteScrubSlider
+                  value={vid.currentSecs}
                   max={vid.durationSecs || 0}
                   step={0.05}
-                  value={vid.currentSecs}
+                  onChange={(value) => void seekVideo(value)}
                   aria-label="Seek"
                   className="min-w-24 flex-1"
-                  onChange={(e) => void seekVideo(Number(e.target.value))}
                 />
                 <select
                   value={rate}
@@ -2187,15 +2181,13 @@ export default function MediaEditor({
                 >
                   {muted ? "Muted" : "Sound"}
                 </button>
-                <input
-                  type="range"
+                <SliderNumberFlow
+                  value={[Math.round((vid.volume ?? 1) * 100)]}
                   min={0}
                   max={100}
                   step={1}
-                  value={Math.round((vid.volume ?? 1) * 100)}
-                  aria-label="Volume"
-                  className="w-20"
-                  onChange={(e) => setDoc({ ...vid, volume: Number(e.target.value) / 100 })}
+                  className="w-36"
+                  onValueChange={([next]) => setDoc({ ...vid, volume: next / 100 })}
                 />
                 <button
                   type="button"
@@ -2350,7 +2342,7 @@ export default function MediaEditor({
         {img && !sidebarHidden && (
           <div
             style={{ width: sidebarW }}
-            className="flex min-h-0 shrink-0 flex-col gap-4 overflow-y-auto [overscroll-behavior:contain] border-l border-(--border) p-3"
+            className="flex min-h-0 shrink-0 flex-col gap-4 overflow-y-auto [overscroll-behavior:contain] border border-(--border) rounded-3xl p-3"
           >
             <div className={groupClass("crop")}>
             <div id="ed-tool">
@@ -2438,24 +2430,19 @@ export default function MediaEditor({
                   ["blur", "Blur", 0, 50, "px"],
                 ] as Array<[keyof ImageAdjustments, string, number, number, string]>
               ).map(([key, label, min, max, unit]) => (
-                <label key={key} className="block">
-                  <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-                    <span>{label}</span>
-                    <span className="tabular-nums">{img.adjustments[key]}{unit}</span>
-                  </span>
-                  <input
-                    type="range"
+                <div key={key} className="block">
+                  <span className="text-[11px] text-[var(--text-secondary)]">{label}</span>
+                  <SliderNumberFlow
+                    value={[img.adjustments[key]]}
                     min={min}
                     max={max}
                     step={key === "blur" ? 0.5 : 1}
-                    value={img.adjustments[key]}
-                    aria-label={label}
-                    className="w-full"
+                    suffix={unit}
                     onPointerDown={commitStart}
                     onPointerUp={commitEnd}
-                    onChange={(e) => adjust({ [key]: Number(e.target.value) } as Partial<ImageAdjustments>, false)}
+                    onValueChange={([next]) => adjust({ [key]: next } as Partial<ImageAdjustments>, false)}
                   />
-                </label>
+                </div>
               ))}
             </div>
             </div>
@@ -2473,27 +2460,22 @@ export default function MediaEditor({
             <div className={groupClass("adjust")}>
             <div className="flex flex-col gap-1">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Vignette</div>
-              <label className="block">
-                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-                  <span>Darken edges</span>
-                  <span className="tabular-nums">{img.vignette}%</span>
-                </span>
-                <input
-                  type="range"
+              <div className="block">
+                <span className="text-[11px] text-[var(--text-secondary)]">Darken edges</span>
+                <SliderNumberFlow
+                  value={[img.vignette]}
                   min={0}
                   max={100}
                   step={1}
-                  value={img.vignette}
-                  aria-label="Vignette"
-                  className="w-full"
+                  suffix="%"
                   onPointerDown={commitStart}
-                    onPointerUp={commitEnd}
-                  onChange={(e) => {
+                  onPointerUp={commitEnd}
+                  onValueChange={([next]) => {
                     const cur = docRef.current;
-                    if (cur?.kind === "image") setDoc({ ...cur, vignette: Number(e.target.value) });
+                    if (cur?.kind === "image") setDoc({ ...cur, vignette: next });
                   }}
                 />
-              </label>
+              </div>
             </div>
             </div>
 
@@ -2752,7 +2734,7 @@ export default function MediaEditor({
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Brush &amp; text</div>
               <div className="flex items-center gap-2">
                 <input type="color" value={brushColor} onChange={(e) => setBrushColor(e.target.value)} aria-label="Brush color" className="h-7 w-10 cursor-pointer rounded border border-(--border) bg-transparent" />
-                <input type="range" min={0.002} max={0.08} step={0.002} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} aria-label="Brush size" className="flex-1" />
+                <SliderNumberFlow value={[brushSize]} min={0.002} max={0.08} step={0.002} className="flex-1" onValueChange={([next]) => setBrushSize(next)} />
                 <button
                   type="button"
                   aria-pressed={eraseMode}
@@ -2763,22 +2745,17 @@ export default function MediaEditor({
                   Eraser
                 </button>
               </div>
-              <label className="block">
-                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-                  <span>Brush opacity</span>
-                  <span className="tabular-nums">{Math.round(brushOpacity * 100)}%</span>
-                </span>
-                <input
-                  type="range"
-                  min={0.05}
-                  max={1}
-                  step={0.05}
-                  value={brushOpacity}
-                  onChange={(e) => setBrushOpacity(Number(e.target.value))}
-                  aria-label="Brush opacity"
-                  className="w-full"
+              <div className="block">
+                <span className="text-[11px] text-[var(--text-secondary)]">Brush opacity</span>
+                <SliderNumberFlow
+                  value={[Math.round(brushOpacity * 100)]}
+                  min={5}
+                  max={100}
+                  step={5}
+                  suffix="%"
+                  onValueChange={([next]) => setBrushOpacity(next / 100)}
                 />
-              </label>
+              </div>
               <div className="flex gap-1">
                 <input
                   value={textDraft}
@@ -2856,11 +2833,10 @@ export default function MediaEditor({
               trackColor="var(--bg-base)"
               ariaLabel="Trim clip range"
             />
-            <label className="block">
+            <div className="block">
               <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Scrub (s)</span><span className="tabular-nums">{vid.currentSecs.toFixed(2)}</span></span>
-              <input type="range" min={0} max={vid.durationSecs} step={0.1} value={vid.currentSecs} aria-label="Scrub seconds" className="w-full"
-                onChange={(e) => void seekVideo(Number(e.target.value))} />
-            </label>
+              <MatteScrubSlider value={vid.currentSecs} max={vid.durationSecs} step={0.1} onChange={(value) => void seekVideo(value)} aria-label="Scrub seconds" />
+            </div>
             <div className="text-[11px] text-[var(--text-muted)]">
               Clip: {vid.trimStartSecs.toFixed(2)}s → {vid.trimEndSecs.toFixed(2)}s ({(vid.trimEndSecs - vid.trimStartSecs).toFixed(2)}s)
             </div>
@@ -2912,24 +2888,19 @@ export default function MediaEditor({
             ).map(([key, label, min, max, unit]) => {
               const adj = vid.adjustments ?? DEFAULT_ADJUSTMENTS;
               return (
-                <label key={key} className="block">
-                  <span className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-                    <span>{label}</span>
-                    <span className="tabular-nums">{adj[key]}{unit}</span>
-                  </span>
-                  <input
-                    type="range"
+                <div key={key} className="block">
+                  <span className="text-[11px] text-[var(--text-secondary)]">{label}</span>
+                  <SliderNumberFlow
+                    value={[adj[key]]}
                     min={min}
                     max={max}
                     step={1}
-                    value={adj[key]}
-                    aria-label={`Video ${label}`}
-                    className="w-full"
-                    onChange={(e) =>
-                      setDoc({ ...vid, adjustments: { ...adj, [key]: Number(e.target.value) } })
+                    suffix={unit}
+                    onValueChange={([next]) =>
+                      setDoc({ ...vid, adjustments: { ...adj, [key]: next } })
                     }
                   />
-                </label>
+                </div>
               );
             })}
             </div>
@@ -2958,16 +2929,27 @@ export default function MediaEditor({
                   </button>
                 ))}
               </div>
-              <label className="block">
-                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Loop count</span><span className="tabular-nums">×{vid.loopCount}</span></span>
-                <input type="range" min={1} max={5} step={1} value={vid.loopCount} aria-label="Loop count" className="w-full"
-                  onChange={(e) => setDoc({ ...vid, loopCount: Number(e.target.value) })} />
-              </label>
-              <label className="block">
-                <span className="flex justify-between text-[11px] text-[var(--text-secondary)]"><span>Audio gain</span><span className="tabular-nums">{vid.audioVolumeDb > 0 ? "+" : ""}{vid.audioVolumeDb} dB</span></span>
-                <input type="range" min={-20} max={20} step={1} value={vid.audioVolumeDb} aria-label="Audio gain dB" className="w-full"
-                  onChange={(e) => setDoc({ ...vid, audioVolumeDb: Number(e.target.value) })} />
-              </label>
+              <div className="block">
+                <span className="text-[11px] text-[var(--text-secondary)]">Loop count</span>
+                <SliderNumberFlow
+                  value={[vid.loopCount]}
+                  min={1}
+                  max={5}
+                  step={1}
+                  onValueChange={([next]) => setDoc({ ...vid, loopCount: next })}
+                />
+              </div>
+              <div className="block">
+                <span className="text-[11px] text-[var(--text-secondary)]">Audio gain</span>
+                <SliderNumberFlow
+                  value={[vid.audioVolumeDb]}
+                  min={-20}
+                  max={20}
+                  step={1}
+                  suffix=" dB"
+                  onValueChange={([next]) => setDoc({ ...vid, audioVolumeDb: next })}
+                />
+              </div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">Crop</div>
               {(
                 [

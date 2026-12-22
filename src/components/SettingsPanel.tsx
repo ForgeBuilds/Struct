@@ -775,6 +775,58 @@ export default function SettingsPanel({
 
   // --- Dashboard (token usage + rate limits) state ---
   const [usageTick, setUsageTick] = useState(0);
+  const [micTest, setMicTest] = useState<{ busy: boolean; message: string }>({
+    busy: false,
+    message: "",
+  });
+
+  /** Record 3s from the system default mic and report its peak level. */
+  const testMicrophone = async () => {
+    setMicTest({ busy: true, message: "Recording 3 seconds…" });
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const context = new AudioContext();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      let peak = 0;
+      const started = performance.now();
+      await new Promise<void>((resolve) => {
+        const tick = () => {
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (const value of data) {
+            const normalized = (value - 128) / 128;
+            sum += normalized * normalized;
+          }
+          peak = Math.max(peak, Math.sqrt(sum / data.length));
+          if (performance.now() - started > 3000) resolve();
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      await context.close();
+      setMicTest({
+        busy: false,
+        message:
+          peak > 0.02
+            ? `Peak level ${peak.toFixed(3)} – the mic is picking you up.`
+            : peak > 0.004
+              ? `Peak level ${peak.toFixed(3)} – quiet; try another mic or raise the input volume.`
+              : `Peak level ${peak.toFixed(3)} – almost silent; this device isn't capturing your voice.`,
+      });
+    } catch (error) {
+      setMicTest({
+        busy: false,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      stream?.getTracks().forEach((track) => track.stop());
+    }
+  };
   const [rateSettings, setRateSettings] = useState<TokenRateSettings>(() =>
     getCachedRateSettings()
   );
@@ -1652,6 +1704,24 @@ export default function SettingsPanel({
                     onChange={(v) => onChange({ composerMaxHeight: v })}
                   />
                 </Row>
+                <Row
+                  title="Microphone test"
+                  description="Records 3 seconds from the system default mic and reports its level."
+                >
+                  <button
+                    type="button"
+                    onClick={() => void testMicrophone()}
+                    disabled={micTest.busy}
+                    className="rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    {micTest.busy ? "Testing…" : "Test"}
+                  </button>
+                </Row>
+                {micTest.message && (
+                  <p className="pb-2 text-[10.5px] leading-4 text-[var(--text-muted)]">
+                    {micTest.message}
+                  </p>
+                )}
                 <Row title={t("settings.defaultEffort")} description={t("settings.defaultEffortDesc")}>
                   <select
                     value={settings.defaultEffort ?? "Medium"}

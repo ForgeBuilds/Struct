@@ -811,5 +811,10 @@
   "permission.integrations": "Connected services",
   "permission.integrationsDesc": "Gmail, Spotify, GitHub and Higgsfield tools.",
   "permission.mcp": "MCP servers",
-  "permission.mcpDesc": "Tools provided by the MCP servers you connected."
+  "permission.mcpDesc": "Tools provided by the MCP servers you connected.",
+  "update.openRelease": "Open release page",
+  "update.stale": "Could not reach GitHub — showing the last known release.",
+  "update.checking": "Checking for updates…",
+  "update.upToDate": "You are up to date on v{version}.",
+  "update.checkFailed": "Could not check for updates. You can still open the releases page."
 }

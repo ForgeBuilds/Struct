@@ -36,6 +36,8 @@ export interface UpdateCheckResult {
   downloadUrl: string | null;
   /** Human-readable error string when the check itself fails. */
   error: string | null;
+  /** True when the release data came from the last successful check. */
+  stale?: boolean;
 }
 
 export interface AssetEntry {
@@ -126,6 +128,29 @@ export function findPlatformAsset(
 // ---------------------------------------------------------------------------
 
 const STORAGE_KEY_DISMISSED = "neo:update:dismissed-until";
+const STORAGE_KEY_LAST_RELEASE = "neo:update:last-release";
+
+/** Last successful release payload, used when GitHub is unreachable. */
+function readCachedRelease(): ReleaseInfo | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_LAST_RELEASE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { release?: ReleaseInfo };
+    return parsed.release && parsed.release.tag_name ? parsed.release : null;
+  } catch {
+    return null;
+  }
+}
+
+function cacheRelease(release: ReleaseInfo): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(STORAGE_KEY_LAST_RELEASE, JSON.stringify({ release, at: Date.now() }));
+  } catch {
+    /* best effort */
+  }
+}
 
 /** The version the user dismissed, or `null` if they never dismissed one.
  *  Used on startup so a released-but-dismissed version does not nag again. */
@@ -173,37 +198,57 @@ export async function checkForUpdate(
     });
 
     if (!response.ok) {
-      return {
-        latestVersion: currentVersion,
-        release: makeEmptyRelease(currentVersion),
-        isUpdateAvailable: false,
-        downloadUrl: null,
-        error: `Releases service returned ${response.status} ${response.statusText}`,
-      };
+      const cached = readCachedRelease();
+      const error =
+        response.status === 403 || response.status === 429
+          ? "GitHub is rate-limiting update checks right now."
+          : `Releases service returned ${response.status} ${response.statusText}`;
+      return cached
+        ? resultFromRelease(currentVersion, cached, error)
+        : {
+            latestVersion: currentVersion,
+            release: makeEmptyRelease(currentVersion),
+            isUpdateAvailable: false,
+            downloadUrl: null,
+            error,
+          };
     }
 
     const release = (await response.json()) as ReleaseInfo;
-    const latest = parseVersion(release.tag_name);
-    const available = compareVersions(currentVersion, latest) < 0;
-    const entry = available ? findPlatformAsset(release.assets ?? []) : null;
-
-    return {
-      latestVersion: latest,
-      release,
-      isUpdateAvailable: available,
-      downloadUrl: entry?.url ?? null,
-      error: null,
-    };
+    cacheRelease(release);
+    return resultFromRelease(currentVersion, release, null);
   } catch (err) {
-    return {
-      latestVersion: currentVersion,
-      release: makeEmptyRelease(currentVersion),
-      isUpdateAvailable: false,
-      downloadUrl: null,
-      error:
-        err instanceof Error ? err.message : "Could not check for updates.",
-    };
+    const cached = readCachedRelease();
+    const error = err instanceof Error ? err.message : "Could not check for updates.";
+    return cached
+      ? resultFromRelease(currentVersion, cached, error)
+      : {
+          latestVersion: currentVersion,
+          release: makeEmptyRelease(currentVersion),
+          isUpdateAvailable: false,
+          downloadUrl: null,
+          error,
+        };
   }
+}
+
+/** Compare a release payload against the running version. */
+function resultFromRelease(
+  currentVersion: string,
+  release: ReleaseInfo,
+  error: string | null,
+): UpdateCheckResult {
+  const latest = parseVersion(release.tag_name);
+  const available = compareVersions(currentVersion, latest) < 0;
+  const entry = available ? findPlatformAsset(release.assets ?? []) : null;
+  return {
+    latestVersion: latest,
+    release,
+    isUpdateAvailable: available,
+    downloadUrl: entry?.url ?? null,
+    error,
+    stale: error !== null,
+  };
 }
 
 function makeEmptyRelease(version: string): ReleaseInfo {

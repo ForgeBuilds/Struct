@@ -72,7 +72,7 @@ const ALLOWED_PROVIDERS = new Set([
   "openai", "openrouter", "freellmapi", "groq", "nvidia",
   "deepseek", "mistral", "together", "fireworks", "cerebras",
   "perplexity", "xai", "deepinfra", "sambanova",
-  "anthropic", "google", "custom",
+  "anthropic", "google", "vercel", "huggingface", "custom",
 ]);
 
 // BYOK is no longer a paid feature: any authenticated account may store and

@@ -88,6 +88,10 @@ export interface AIComposerProps {
   ctrlEnterToSend?: boolean;
   /** Max textarea height in px before it starts scrolling. */
   maxInputHeight?: number;
+  /** Continuous voice conversation is active (host-managed). */
+  voiceMode?: boolean;
+  /** Render the continuous-voice toggle when provided. */
+  onToggleVoice?: () => void;
   onSend?: (text: string, detail: ComposerSendDetail) => void;
   onStop?: () => void;
   /** `kind` is "files" or "folder". Return the chosen paths to attach them. */
@@ -225,6 +229,26 @@ async function blobToWav(blob: Blob): Promise<Blob> {
   }
 }
 
+/** RMS level of a decoded WAV (0..1); used to reject silent recordings. */
+async function wavLevel(blob: Blob): Promise<number> {
+  const AudioCtor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtor) return 1;
+  const context = new AudioCtor();
+  try {
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    const data = decoded.getChannelData(0);
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 1) sum += data[i] * data[i];
+    return Math.sqrt(sum / Math.max(1, data.length));
+  } catch {
+    return 1;
+  } finally {
+    void context.close();
+  }
+}
+
 /* Icons                                                               */
 
 function CheckmarkIcon() {
@@ -297,6 +321,8 @@ export default function AIComposer({
   onStop,
   ctrlEnterToSend = false,
   maxInputHeight = MAX_INPUT_HEIGHT,
+  voiceMode = false,
+  onToggleVoice,
   onAttach,
   onDictate,
   onTranscribe,
@@ -803,8 +829,15 @@ export default function AIComposer({
     try {
       // MediaRecorder gives us Opus (usually WebM); speech APIs want PCM WAV.
       const wav = await blobToWav(new Blob(chunks, { type: mimeType }));
+      const level = await wavLevel(wav);
+      // Whisper-family models hallucinate "Thank you." on silence, so check
+      // the recording actually contains speech energy first.
+      if (level < 0.003) {
+        flashNotice(`No speech detected (level ${level.toFixed(4)}). Check which microphone the system is using.`);
+        return;
+      }
       const text = (await onTranscribe?.(wav))?.trim();
-      if (text) {
+      if (text && !(/^(thank you|thanks for watching|bye|you|music)\.?$/i.test(text) && level < 0.01)) {
         const base = speechBaseRef.current;
         setDraft(base ? `${base} ${text}` : text);
       } else {
@@ -1416,6 +1449,27 @@ export default function AIComposer({
 
           {/* Right controls */}
           <div className="flex items-center gap-1.5">
+            {onToggleVoice && (
+              <button
+                type="button"
+                onClick={onToggleVoice}
+                aria-pressed={voiceMode}
+                title={voiceMode ? "Stop continuous voice" : "Continuous voice"}
+                className={`aic-pill-control aic-voice-btn ${voiceMode ? "expanded" : ""}`}
+              >
+                <span
+                  className="flex shrink-0 items-center justify-center"
+                  style={{ color: "currentColor" }}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      voiceMode ? "animate-pulse bg-red-500" : "bg-current opacity-60"
+                    }`}
+                  />
+                </span>
+                <span className="aic-record-label">{voiceMode ? "Listening" : "Voice"}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleDictate}
@@ -1714,6 +1768,25 @@ const STYLE = `
 .aic-model-trigger-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+.aic-voice-btn {
+  width: 34px;
+  padding: 0 9px;
+  justify-content: flex-start;
+}
+
+.aic-voice-btn.expanded {
+  width: 104px;
+  padding: 0 12px 0 9px;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.aic-voice-btn.expanded .aic-record-label {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 .aic-record-btn {

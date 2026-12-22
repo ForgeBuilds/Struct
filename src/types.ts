@@ -21,6 +21,8 @@ export type ProviderId =
   | "google"
   | "ollama"
   | "llamacpp"
+  | "vercel"
+  | "huggingface"
   | "custom";
 
 export type ToolAllowance = "all" | "read-only" | "none";

@@ -418,6 +418,20 @@ function runBackgroundCommand(command, cwd) {
 }
 function runCommand(a) {
   const command = String(a.command || '')
+  // The agent must never be able to kill Struct itself by name or pid.
+  const destructive = /(pkill|killall|kill|xkill|wmctrl\s+-c)/i.test(command)
+  if (destructive) {
+    const targetsSelf =
+      command.includes(String(process.pid)) ||
+      /(struct|electron|agenticcoder|lumorix)\b/i.test(command) ||
+      /xkill\b/i.test(command) ||
+      /\bkill\s+(-?\d+\s+)?1\b/.test(command)
+    if (targetsSelf) {
+      throw new Error(
+        "Refusing to run a command that could terminate Struct itself. Target the other app by name instead (e.g. pkill -f chrome).",
+      )
+    }
+  }
   const cwd = typeof a.cwd === 'string' && a.cwd ? a.cwd : undefined
   if (a.background === true) return runBackgroundCommand(command, cwd)
   let tsec = Number(a.timeoutSecs !== undefined ? a.timeoutSecs : a.timeout_secs !== undefined ? a.timeout_secs : 120) || 120
@@ -1684,6 +1698,7 @@ async function invoke(cmd, a) {
 
 
 /* --- invoke router B: meta, procs, terms, ollama, mcp, updater --- */
+let computerLiveTimer = null
 async function invokeB(cmd, a) {
   if (cmd === 'fs_stat') {
     const p = String(a.path)
@@ -1814,6 +1829,46 @@ async function invokeB(cmd, a) {
   if (cmd === 'mcp_stdio_stop') return mcpStop(a)
   if (cmd === 'download_file') return dlFile(String(a.url || ''), a.headers)
   if (cmd === 'launch_downloaded') return launchDl(a)
+  if (cmd === 'computer_live_start') {
+    if (!computerLiveTimer) {
+      const fps = Math.max(1, Math.min(6, Number(a.fps) || 3))
+      const maxWidth = Math.max(480, Math.min(1400, Number(a.maxWidth) || 960))
+      let busy = false
+      computerLiveTimer = setInterval(async () => {
+        if (busy) return
+        busy = true
+        try {
+          const shot = await computerUse.invoke('computer_screenshot', {
+            maxWidth,
+            format: 'jpeg',
+            save: false,
+          })
+          emitToRenderer('computer:live-frame', {
+            dataUrl: shot.dataUrl,
+            width: shot.width,
+            height: shot.height,
+            pointer: shot.pointer,
+            display: shot.display,
+            capturedAt: shot.capturedAt,
+          })
+        } catch (error) {
+          emitToRenderer(
+            'computer:live-error',
+            error && error.message ? error.message : String(error),
+          )
+        } finally {
+          busy = false
+        }
+      }, Math.round(1000 / fps))
+      computerLiveTimer.unref?.()
+    }
+    return { running: true }
+  }
+  if (cmd === 'computer_live_stop') {
+    if (computerLiveTimer) clearInterval(computerLiveTimer)
+    computerLiveTimer = null
+    return { running: false }
+  }
   if (cmd.startsWith('computer_') || cmd.startsWith('virtual_')) {
     // Deliberately NO auto-open here: a background virtual desktop must not
     // pop a window over the user. The viewer appears only when the user
@@ -1943,6 +1998,24 @@ else {
 if (gotLock) {
   app.whenReady().then(() => {
     app.setAsDefaultProtocolClient(APP_PROTOCOL, process.execPath)
+    // The in-app "Live" mirror uses getDisplayMedia once per session; pick the
+    // primary screen so the OS only asks for permission a single time.
+    try {
+      const { desktopCapturer: capturer, session: electronSession } = require('electron')
+      electronSession.defaultSession.setDisplayMediaRequestHandler(
+        async (_request, callback) => {
+          try {
+            const sources = await capturer.getSources({ types: ['screen'] })
+            callback({ video: sources[0] })
+          } catch {
+            callback({})
+          }
+        },
+        { useSystemPicker: true },
+      )
+    } catch (error) {
+      console.warn('[electron] Display media handler unavailable:', error)
+    }
     handleDeepLink(process.argv)
     createWindow()
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })

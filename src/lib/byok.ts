@@ -43,6 +43,8 @@ export const BYOK_PROVIDERS = [
   "sambanova",
   "anthropic",
   "google",
+  "vercel",
+  "huggingface",
   "custom",
 ] as const;
 

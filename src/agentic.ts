@@ -52,6 +52,11 @@ export type ToolName =
   | "computer_screenshot"
   | "computer_move"
   | "computer_click"
+  | "computer_drag"
+  | "computer_ui_tree"
+  | "computer_click_element"
+  | "computer_close_app"
+  | "computer_sequence"
   | "computer_scroll"
   | "computer_type"
   | "computer_key"
@@ -166,6 +171,10 @@ const DESTRUCTIVE: ToolName[] = [
   "copy_file",
   "run_command",
   "computer_click",
+  "computer_drag",
+  "computer_click_element",
+  "computer_close_app",
+  "computer_sequence",
   "computer_scroll",
   "computer_type",
   "computer_key",
@@ -217,6 +226,11 @@ const DESKTOP_TOOLS = new Set([
   "computer_screenshot",
   "computer_move",
   "computer_click",
+  "computer_drag",
+  "computer_ui_tree",
+  "computer_click_element",
+  "computer_close_app",
+  "computer_sequence",
   "computer_scroll",
   "computer_type",
   "computer_key",
@@ -280,6 +294,11 @@ const TOOL_NAME_SET = new Set<string>([
   "computer_screenshot",
   "computer_move",
   "computer_click",
+  "computer_drag",
+  "computer_ui_tree",
+  "computer_click_element",
+  "computer_close_app",
+  "computer_sequence",
   "computer_scroll",
   "computer_type",
   "computer_key",
@@ -605,6 +624,89 @@ export const TOOL_JSON_SCHEMAS: Record<ToolName, { description: string; paramete
         count: { type: "integer", description: "Click count 1-3 (default 1; 2 = double-click)." },
       },
       required: [],
+    },
+  },
+  computer_drag: {
+    description:
+      "Press the real mouse at (x1,y1), drag to (x2,y2) and release. Useful for sliders, selecting text, moving windows and drag-and-drop. Asks for approval. Screenshot afterwards to verify the result.",
+    parameters: {
+      type: "object",
+      properties: {
+        x1: { type: "integer", description: "Start X." },
+        y1: { type: "integer", description: "Start Y." },
+        x2: { type: "integer", description: "End X." },
+        y2: { type: "integer", description: "End Y." },
+        button: { type: "string", enum: ["left", "right", "middle"], description: "Mouse button (default left)." },
+      },
+      required: ["x1", "y1", "x2", "y2"],
+    },
+  },
+  computer_ui_tree: {
+    description:
+      "Read the OS accessibility tree (AT-SPI on Linux) for the open apps: roles, names and screen bounds. Use it to find a control exactly, then computer_click_element. Falls back to screenshots when an app exposes nothing.",
+    parameters: {
+      type: "object",
+      properties: {
+        maxDepth: { type: "integer", description: "Tree depth (default 6)." },
+        maxElements: { type: "integer", description: "Max elements per app (default 120)." },
+      },
+      required: [],
+    },
+  },
+  computer_click_element: {
+    description:
+      "Click an element by its accessibility role and/or name (e.g. role \"push button\", name \"Send\"). More reliable than coordinates. Asks for approval; screenshot afterwards to verify.",
+    parameters: {
+      type: "object",
+      properties: {
+        role: { type: "string", description: "AT-SPI role, e.g. push button, entry, menu item." },
+        name: { type: "string", description: "Visible name/label to match (case-insensitive substring)." },
+      },
+      required: [],
+    },
+  },
+  computer_close_app: {
+    description:
+      "Close another application's window by name (e.g. \"chrome\"). Uses the window manager's close action on the matching window, and refuses to close Struct itself. Asks for approval.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Window or app title to match (case-insensitive substring)." },
+      },
+      required: ["name"],
+    },
+  },
+  computer_sequence: {
+    description:
+      "Run a short sequence of pointer/keyboard actions in order: move, click, drag, scroll, type, key, wait. One approval for the whole multi-step UI action.",
+    parameters: {
+      type: "object",
+      properties: {
+        actions: {
+          type: "array",
+          description: "1-24 actions, executed in order.",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["move", "click", "drag", "scroll", "type", "key", "wait"] },
+              x: { type: "integer" },
+              y: { type: "integer" },
+              x1: { type: "integer" },
+              y1: { type: "integer" },
+              x2: { type: "integer" },
+              y2: { type: "integer" },
+              text: { type: "string" },
+              key: { type: "string" },
+              button: { type: "string" },
+              dy: { type: "integer" },
+              dx: { type: "integer" },
+              ms: { type: "integer" },
+            },
+            required: ["type"],
+          },
+        },
+      },
+      required: ["actions"],
     },
   },
   computer_scroll: {
@@ -3186,6 +3288,125 @@ async function executeToolUncached(
           return { ok: false, output: `Click failed: ${e instanceof Error ? e.message : String(e)}` };
         }
       }
+      case "computer_drag": {
+        if (noVision) return blindClickRefusal;
+        try {
+          const result = await computerInvoke<{
+            from: { x: number; y: number };
+            to: { x: number; y: number };
+            button: string;
+          }>("computer_drag", {
+            x1: args.x1,
+            y1: args.y1,
+            x2: args.x2,
+            y2: args.y2,
+            button: args.button,
+          });
+          return {
+            ok: true,
+            output: `Dragged from (${result.from.x},${result.from.y}) to (${result.to.x},${result.to.y}) with the ${result.button} button. Verify with a fresh computer_screenshot.`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Drag failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_ui_tree": {
+        if (noVision) return blindClickRefusal;
+        try {
+          const result = await computerInvoke<{
+            apps: Array<{
+              app: string;
+              elements: Array<{
+                role?: string;
+                name?: string;
+                bounds?: { x: number; y: number; width: number; height: number };
+                actions?: string[];
+              }>;
+            }>;
+          }>("computer_ui_tree", { maxDepth: args.maxDepth, maxElements: args.maxElements });
+          const lines = result.apps.flatMap((app) =>
+            app.elements.slice(0, 40).map(
+              (el) =>
+                `${app.app} · ${el.role ?? "?"} "${(el.name ?? "").slice(0, 40)}"` +
+                (el.bounds ? ` @(${el.bounds.x},${el.bounds.y} ${el.bounds.width}x${el.bounds.height})` : "") +
+                (el.actions && el.actions.length ? ` [${el.actions.join(",")}]` : ""),
+            ),
+          );
+          return {
+            ok: true,
+            output: lines.length
+              ? lines.slice(0, 120).join("\n")
+              : "The accessibility tree is empty; use computer_screenshot instead.",
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Accessibility tree failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_click_element": {
+        if (noVision) return blindClickRefusal;
+        try {
+          const result = await computerInvoke<{
+            role?: string;
+            name?: string;
+            action?: string | null;
+            bounds?: { x: number; y: number; width: number; height: number } | null;
+            fallbackClick?: boolean;
+            pointer?: { x: number; y: number };
+          }>("computer_click_element", { role: args.role, name: args.name });
+          return {
+            ok: true,
+            output:
+              `Clicked ${result.role ?? "element"} "${result.name ?? ""}"` +
+              (result.action
+                ? ` via ${result.action}`
+                : result.fallbackClick
+                  ? " at its center"
+                  : "") +
+              (result.bounds
+                ? ` at (${result.bounds.x},${result.bounds.y} ${result.bounds.width}x${result.bounds.height})`
+                : "") +
+              ". Verify with a fresh computer_screenshot.",
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Element click failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_close_app": {
+        try {
+          const result = await computerInvoke<{ name?: string }>("computer_close_app", {
+            name: args.name,
+          });
+          return {
+            ok: true,
+            output: `Closed "${result.name ?? args.name}".`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Close failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      case "computer_sequence": {
+        if (noVision) return blindClickRefusal;
+        try {
+          const result = await computerInvoke<{ results: Array<Record<string, unknown>> }>(
+            "computer_sequence",
+            { actions: args.actions },
+          );
+          const failed = result.results.find((entry) => entry.ok === false);
+          return {
+            ok: !failed,
+            output: failed
+              ? `Sequence stopped: ${String(failed.error ?? "action failed")}`
+              : `Ran ${result.results.length} action(s). Verify with a fresh computer_screenshot.`,
+            data: result,
+          };
+        } catch (e) {
+          return { ok: false, output: `Sequence failed: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
       case "computer_scroll": {
         if (noVision) return blindClickRefusal;
         try {
@@ -3629,6 +3850,16 @@ export function parseToolCalls(text: string): ToolCall[] {
     pushNamedCall(calls, m[1], argObj);
   }
 
+  // DeepSeek special tokens: <｜DSML｜invoke name="...">…</｜DSML｜invoke>
+  const dsmlInvokeRe = /<｜DSML｜invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/｜DSML｜invoke>/gi;
+  while ((m = dsmlInvokeRe.exec(text)) !== null) {
+    const argObj: Record<string, unknown> = {};
+    const argRe = /<｜DSML｜parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/｜DSML｜parameter>/gi;
+    let am: RegExpExecArray | null;
+    while ((am = argRe.exec(m[2])) !== null) argObj[am[1]] = am[2].trim();
+    pushNamedCall(calls, m[1].trim(), argObj);
+  }
+
   const hermesRe = /<function=([^>\s]+)>([\s\S]*?)<\/function>/gi;
   while ((m = hermesRe.exec(text)) !== null) {
     if (!tryParseJsonCall(m[2], calls)) {
@@ -3735,7 +3966,9 @@ export function stripToolCalls(text: string): string {
     .replace(/<function=[^>]+>[\s\S]*?<\/function>/gi, "")
     .replace(/<function=[^<]*$/i, "")
     .replace(/<invoke[\s\S]*?<\/invoke>/gi, "")
-    .replace(/<invoke[^<]*$/i, "");
+    .replace(/<invoke[^<]*$/i, "")
+    .replace(/<｜DSML｜tool_calls>[\s\S]*?<\/｜DSML｜tool_calls>/gi, "")
+    .replace(/<\/?｜DSML｜[^>]*>/gi, "");
   return stripTrailingPartialJson(stripBareJsonCalls(stripXmlToolTags(stripped))).trim();
 }
 
@@ -3778,6 +4011,11 @@ export const TOOL_LABELS: Record<ToolName, string> = {
   computer_screenshot: "Capture screen",
   computer_move: "Move pointer",
   computer_click: "Click",
+  computer_drag: "Drag pointer",
+  computer_ui_tree: "Inspect UI tree",
+  computer_click_element: "Click UI element",
+  computer_close_app: "Close app window",
+  computer_sequence: "Run UI sequence",
   computer_scroll: "Scroll",
   computer_type: "Type text",
   computer_key: "Press key",
@@ -3838,12 +4076,17 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   file_info: 'file_info(path) — get a path\'s size, type and last-modified time.',
   run_command: 'run_command(command, cwd?, timeout_secs=120, background=false) — run a shell command and capture its output. Set background=true for long-running processes such as npm run dev; it returns after ready output or a short startup wait. Use timeout_secs for foreground builds and tests.',
   computer_info: 'computer_info() — report screen size/origin, displays, pointer position and available desktop-control capabilities. Call this before clicking.',
-  computer_screenshot: 'computer_screenshot(display?, path?, max_width?, format?) — capture the screen (or one display) and return the image with a red grid labelled in REAL screen coordinates, a cyan pointer marker, and an image→screen coordinate mapping. Use it before and after UI actions to verify state.',
+  computer_screenshot: 'computer_screenshot(display?, path?, max_width?, format?) — capture the screen (or one display) and return the image with a red grid labelled in REAL screen coordinates, a cyan pointer marker, and an image→screen coordinate mapping. Use it before and after UI actions to verify state. Taking a screenshot is NOT acting: when the user asks you to use the pointer, you must call computer_move/computer_click/computer_type/computer_key (or computer_sequence). Never answer "done" if you only captured a screenshot.',
   computer_move: 'computer_move(x, y) — move the real pointer to absolute REAL screen coordinates (from the grid labels/mapping, never raw image pixels). Move first, screenshot to verify, then click.',
   computer_click: 'computer_click(x?, y?, button="left", count=1) — click at absolute coordinates, or with x/y omitted at the current (already verified) pointer position; asks approval. Screenshot afterwards to verify the effect.',
+  computer_drag: 'computer_drag(x1, y1, x2, y2, button="left") — press, drag and release the mouse (sliders, text selection, drag-and-drop); asks approval. Screenshot afterwards to verify.',
+  computer_ui_tree: 'computer_ui_tree(maxDepth?, maxElements?) — read the accessibility tree (roles, names, bounds) to find controls exactly; read-only.',
+  computer_click_element: 'computer_click_element(role?, name?) — click a control by role/name from the tree; asks approval. Screenshot afterwards.',
+  computer_close_app: 'computer_close_app(name) — close another app window by name; refuses Struct itself. Never use alt+F4 for this.',
+  computer_sequence: 'computer_sequence(actions) — run move/click/drag/scroll/type/key/wait in order with one approval. Use it for multi-step pointer demos.',
   computer_scroll: 'computer_scroll(dy?, dx?, x?, y?) — scroll the mouse wheel, optionally moving first.',
   computer_type: 'computer_type(text) — type ASCII text into the focused window with the real keyboard; asks approval.',
-  computer_key: 'computer_key(key) — press a key or shortcut such as "enter", "ctrl+s" or "alt+F4"; asks approval.',
+  computer_key: 'computer_key(key) — press a key or shortcut such as "enter" or "ctrl+s"; asks approval. Never use window-closing shortcuts (alt+F4, ctrl+q): Struct has focus and would close itself. To close another app, target it by name with run_command.',
   computer_open_app: 'computer_open_app(app, args?) — launch a GUI application, URI or file in the user session without blocking; asks approval.',
   spawn_agents: 'spawn_agents(agents: [{role?, task, tools?}], desktop?, max_rounds?) — run independent sub-agents in parallel; each has its own context and tool loop, works on one task, and reports back. Use for decomposable work (research N topics, review N files). Sub-agents share the workspace. desktop="shared" gives them the real mouse/screen one round at a time, "none" blocks it, and "virtual" gives each agent its own isolated display (Linux/Xvfb) so they can drive apps simultaneously.',
   git_status: 'git_status() — show the workspace git branch and changed files.',
