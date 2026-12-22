@@ -57,6 +57,23 @@ export interface ComposerSendDetail {
   mode?: string;
 }
 
+export interface SlashCommand {
+  name: string
+  description?: string
+}
+
+export interface MentionItem {
+  label: string
+  insert: string
+}
+
+type Completion = {
+  kind: "slash" | "mention"
+  query: string
+  start: number
+  end: number
+}
+
 export type AttachResult =
   | string
   | string[]
@@ -92,6 +109,10 @@ export interface AIComposerProps {
   voiceMode?: boolean;
   /** Render the continuous-voice toggle when provided. */
   onToggleVoice?: () => void;
+  /** Slash commands offered while the draft starts with "/". */
+  slashCommands?: SlashCommand[];
+  /** Workspace search for "@" mentions. */
+  onMentionSearch?: (query: string) => Promise<MentionItem[]>;
   onSend?: (text: string, detail: ComposerSendDetail) => void;
   onStop?: () => void;
   /** `kind` is "files" or "folder". Return the chosen paths to attach them. */
@@ -323,6 +344,8 @@ export default function AIComposer({
   maxInputHeight = MAX_INPUT_HEIGHT,
   voiceMode = false,
   onToggleVoice,
+  slashCommands = [],
+  onMentionSearch,
   onAttach,
   onDictate,
   onTranscribe,
@@ -333,6 +356,9 @@ export default function AIComposer({
 
   const isControlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
+  const [completion, setCompletion] = useState<Completion | null>(null);
+  const [completionIndex, setCompletionIndex] = useState(0);
+  const [mentionResults, setMentionResults] = useState<MentionItem[]>([]);
   const draft = isControlled ? value : internalDraft;
   const setDraft = useCallback(
     (next: string) => {
@@ -350,6 +376,28 @@ export default function AIComposer({
     setDraft(prefill);
     onPrefillConsumed?.();
   }, [prefill, onPrefillConsumed, setDraft]);
+
+  // Debounced workspace search for @ mentions.
+  useEffect(() => {
+    if (completion?.kind !== "mention" || !onMentionSearch) {
+      setMentionResults([]);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void onMentionSearch(completion.query)
+        .then((items) => {
+          if (alive) setMentionResults(items);
+        })
+        .catch(() => {
+          if (alive) setMentionResults([]);
+        });
+    }, 150);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [completion, onMentionSearch]);
 
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [mode, setMode] = useState(defaultMode);
@@ -947,12 +995,83 @@ export default function AIComposer({
       mode,
     });
     setDraft("");
+    setCompletion(null);
     setAttachments([]);
     closeMenus();
     inputRef.current?.focus({ preventScroll: true });
   };
 
+  const completionItems: MentionItem[] =
+    completion?.kind === "slash"
+      ? slashCommands
+          .filter((command) =>
+            command.name.toLowerCase().startsWith(completion.query.toLowerCase()),
+          )
+          .map((command) => ({ label: `/${command.name}`, insert: `/${command.name} ` }))
+      : completion?.kind === "mention"
+        ? mentionResults
+        : [];
+
+  /** Detect an unfinished "/command" or "@mention" before the caret. */
+  const detectCompletion = (value: string, caret: number): Completion | null => {
+    const before = value.slice(0, caret);
+    if (slashCommands.length > 0) {
+      const slash = /^\/([\w-]*)$/.exec(before);
+      if (slash) return { kind: "slash", query: slash[1], start: 0, end: caret };
+    }
+    if (onMentionSearch) {
+      const mention = /(^|\s)@([^\s@]*)$/.exec(before);
+      if (mention) {
+        return {
+          kind: "mention",
+          query: mention[2],
+          start: caret - mention[2].length - 1,
+          end: caret,
+        };
+      }
+    }
+    return null;
+  };
+
+  const applyCompletion = (item: MentionItem) => {
+    if (!completion) return;
+    const next = draft.slice(0, completion.start) + item.insert + draft.slice(completion.end);
+    setDraft(next);
+    setCompletion(null);
+    requestAnimationFrame(() => {
+      const element = inputRef.current;
+      if (!element) return;
+      element.focus();
+      const position = completion.start + item.insert.length;
+      element.setSelectionRange(position, position);
+    });
+  };
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (completionItems.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setCompletionIndex((index) => (index + 1) % completionItems.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setCompletionIndex(
+          (index) => (index - 1 + completionItems.length) % completionItems.length,
+        );
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCompletion(null);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        applyCompletion(completionItems[completionIndex] ?? completionItems[0]);
+        return;
+      }
+    }
     if (event.key === "Escape" && (modeMenuOpen || attachMenuOpen || modelMenuOpen)) {
       event.preventDefault();
       closeMenus();
@@ -1015,6 +1134,29 @@ export default function AIComposer({
           aria-hidden="true"
         />
 
+        {completionItems.length > 0 && (
+          <div className="absolute bottom-[calc(100%+6px)] left-0 right-0 z-40 overflow-hidden rounded-xl  bg-(--aic-popover) p-1 shadow-xl">
+            {completionItems.slice(0, 8).map((item, index) => (
+              <button
+                key={`${item.label}-${index}`}
+                type="button"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applyCompletion(item);
+                }}
+                onMouseEnter={() => setCompletionIndex(index)}
+                className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                  index === completionIndex
+                    ? "bg-(--aic-menu-hover) text-(--aic-ink)"
+                    : "text-(--aic-ink-2)"
+                }`}
+              >
+                <span className="truncate">{item.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <textarea
           ref={inputRef}
           rows={1}
@@ -1026,7 +1168,11 @@ export default function AIComposer({
           aria-label="Prompt"
           className="aic-prompt-input"
           onChange={(event) => {
-            setDraft(event.target.value);
+            const value = event.target.value;
+            const caret = event.target.selectionStart ?? value.length;
+            setDraft(value);
+            setCompletion(detectCompletion(value, caret));
+            setCompletionIndex(0);
             typing.current.energy = Math.min(1.6, typing.current.energy + 0.22);
             typing.current.strokes = Math.min(4, typing.current.strokes + 1);
             armSparksRef.current?.();
@@ -1666,7 +1812,7 @@ const STYLE = `
   height: 34px;
   border-radius: 9999px;
   background: var(--aic-pill);
-  border: 1px solid var(--aic-pill-border);
+  border: 2px solid var(--aic-pill-border);
   color: var(--aic-ink);
   font-family: inherit;
   display: inline-flex;

@@ -11,6 +11,15 @@ export default function AIComposerPreview() {
         ]}
         defaultModel="openai:gpt-4o-mini"
         defaultEffort="Medium"
+        slashCommands={[
+          { name: "summarize", description: "Summarize the conversation" },
+          { name: "explain", description: "Explain the last answer" },
+        ]}
+        onMentionSearch={async (query) =>
+          ["src/App.tsx", "src/agentic.ts", "src/store.ts"]
+            .filter((path) => path.toLowerCase().includes(query.toLowerCase()))
+            .map((path) => ({ label: path, insert: `${path} ` }))
+        }
         onSend={() => undefined}
         onStop={() => undefined}
       />

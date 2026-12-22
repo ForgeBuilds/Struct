@@ -76,13 +76,14 @@ import {
   resolveContextLimit,
   type ContextLimitInfo,
 } from "./contextLimits";
-import { compactHistory } from "./historyCompaction";
+import { compactHistory, conserveAgentHistory } from "./historyCompaction";
 import { normalizeBrowserPreviewUrl, type BrowserPreviewTab } from "./browserPreview";
 import {
   buildAttachmentContext,
   expandCommand,
   pickFiles,
   pickFolder,
+  SLASH_COMMANDS,
 } from "./lib/attachments";
 import { useDeepLinkAuth } from "./lib/deepLink";
 import * as byok from "./lib/byok";
@@ -2906,6 +2907,9 @@ MCP call rules:
       while (!abortCtrl.signal.aborted) {
         // Keep the provider conversation inside the model's context window:
         // the oldest middle turns are dropped with an explicit marker.
+        // Trim what gets resent every round (old tool output + screenshots).
+        const conserved = conserveAgentHistory(agentHistory);
+        if (conserved !== agentHistory) agentHistory.splice(0, agentHistory.length, ...conserved);
         const compaction = compactHistory(agentHistory, quickContextLimit(settings).limit);
         if (compaction.compacted) {
           agentHistory.splice(0, agentHistory.length, ...compaction.history);
@@ -4587,6 +4591,23 @@ const handleAnimationComplete = () => {
                   maxInputHeight={uiSettings.composerMaxHeight}
                   voiceMode={voiceMode}
                   onToggleVoice={() => void toggleVoiceMode()}
+                  slashCommands={SLASH_COMMANDS}
+                  onMentionSearch={async (query) => {
+                    if (!workspaceRoot) return [];
+                    try {
+                      const results = await invoke<string[]>("fs_search_files", {
+                        path: workspaceRoot,
+                        pattern: query,
+                        content: false,
+                      });
+                      return results
+                        .filter((entry) => !entry.startsWith("... truncated"))
+                        .slice(0, 8)
+                        .map((entry) => ({ label: entry, insert: `${entry} ` }));
+                    } catch {
+                      return [];
+                    }
+                  }}
                   className="w-full"
                 />
                 </BorderBeam>

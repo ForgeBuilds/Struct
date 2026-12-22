@@ -21,6 +21,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { useTranslation } from "../i18n";
+import CallChip from "../../components/CallChip";
 import AgentGate from "./AgentGate";
 
 interface AgenticActivityProps {
@@ -588,18 +589,30 @@ export default function AgenticActivity({
                       className={`group/chip flex w-full items-center gap-2 text-left ${hasDetail ? "cursor-pointer active:scale-[0.995]" : "cursor-default"}`}
                       style={{ height: 32 }}
                     >
-                      <span
-                        className={`flex h-[18px] shrink-0 items-center gap-1.5 text-[12px] font-medium leading-[18px] tracking-tight transition-colors ${
-                          failed ? "text-[var(--danger)]" : "text-[var(--text-muted)] group-hover/chip:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {toolName(item.tool)}
-                        {!active && item.durationMs != null && (
-                          <span className="font-mono text-[11px] tabular-nums text-[var(--text-faint)] opacity-80">
-                            {duration(item.durationMs)}
-                          </span>
-                        )}
-                      </span>
+                      {item.tool === "run_command" ? (
+                        <CallChip
+                          name="bash"
+                          argument={arg || "command"}
+                          status={failed ? "error" : active ? "running" : "done"}
+                          expectedMs={item.durationMs ?? 2500}
+                          size={26}
+                          showTimer={active}
+                          className="max-w-[75%] min-w-0"
+                        />
+                      ) : (
+                        <span
+                          className={`flex h-[18px] shrink-0 items-center gap-1.5 text-[12px] font-medium leading-[18px] tracking-tight transition-colors ${
+                            failed ? "text-[var(--danger)]" : "text-[var(--text-muted)] group-hover/chip:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {toolName(item.tool)}
+                          {!active && item.durationMs != null && (
+                            <span className="font-mono text-[11px] tabular-nums text-[var(--text-faint)] opacity-80">
+                              {duration(item.durationMs)}
+                            </span>
+                          )}
+                        </span>
+                      )}
                       {arg && isFile && (
                         <span
                           title={arg}
@@ -618,7 +631,7 @@ export default function AgenticActivity({
                           <span className="truncate">{baseName(arg)}</span>
                         </span>
                       )}
-                      {arg && !isFile && !isFolder && (
+                      {arg && !isFile && !isFolder && item.tool !== "run_command" && (
                         <span
                           title={arg}
                           className="min-w-0 max-w-[55%] shrink truncate text-[12px] leading-[18px] text-[var(--text-secondary)]"

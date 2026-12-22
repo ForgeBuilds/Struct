@@ -75,3 +75,39 @@ export function compactHistory(
   };
   return { history: [...head, marker, ...history.slice(tailStart)], dropped, compacted: true };
 }
+
+const KEEP_TOOL_OUTPUTS = 4;
+const TRIMMED_TOOL_CHARS = 600;
+const KEEP_IMAGES = 2;
+
+/**
+ * Shrink what is resent every round: old tool output and old screenshots.
+ * Returns the same array reference when nothing needed trimming.
+ */
+export function conserveAgentHistory(history: Message[]): Message[] {
+  let toolsKept = 0;
+  let imagesKept = 0;
+  let changed = false;
+  const out = [...history];
+  for (let index = out.length - 1; index >= 0; index -= 1) {
+    const message = out[index];
+    if (message.role === "tool") {
+      toolsKept += 1;
+      if (toolsKept > KEEP_TOOL_OUTPUTS && (message.content?.length ?? 0) > TRIMMED_TOOL_CHARS) {
+        out[index] = {
+          ...message,
+          content: `${(message.content ?? "").slice(0, TRIMMED_TOOL_CHARS)}\n… (older tool output trimmed to save tokens)`,
+        };
+        changed = true;
+      }
+    }
+    if (message.images?.length) {
+      imagesKept += 1;
+      if (imagesKept > KEEP_IMAGES) {
+        out[index] = { ...message, images: undefined };
+        changed = true;
+      }
+    }
+  }
+  return changed ? out : history;
+}

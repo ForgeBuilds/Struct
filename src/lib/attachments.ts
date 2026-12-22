@@ -108,6 +108,11 @@ const COMMAND_EXPANSIONS: Record<string, string> = {
   tasks: "Turn the discussion into a numbered to-do list with clear next actions.",
 };
 
+/** Slash commands shown by the composer's "/" menu. */
+export const SLASH_COMMANDS = Object.entries(COMMAND_EXPANSIONS).map(
+  ([name, description]) => ({ name, description }),
+);
+
 /** Expand PromptBar's `/command` prefixes into real instructions; unknown
  *  commands (e.g. `/help`) are left untouched. */
 export function expandCommand(text: string): string {
