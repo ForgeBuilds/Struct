@@ -121,13 +121,31 @@ export async function loadSessions(): Promise<ChatSession[]> {
 }
 
 export async function saveSessions(sessions: ChatSession[]): Promise<void> {
+  // Unloaded sessions only keep their metadata in memory, so merge with the
+  // copy on disk instead of overwriting their messages with an empty array.
+  const existingRaw = inTauri() ? await diskRead(SESSIONS_KEY) : lsRead(SESSIONS_KEY);
+  let onDisk: ChatSession[] = [];
+  try {
+    const parsed = existingRaw ? JSON.parse(existingRaw) : [];
+    onDisk = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    onDisk = [];
+  }
+  const diskById = new Map(onDisk.map((session) => [session.id, session]));
+
   // Sessions embed a per-chat settings snapshot — strip API keys there too.
   const cleaned = sessions.map((s) => {
     const { apiKey, ...rest } = s.settings ?? ({} as AISettings);
     void apiKey;
+    const disk = diskById.get(s.id);
+    const messages =
+      s.messagesLoaded === false && disk
+        ? disk.messages
+        : withoutTransientImages(s.messages);
     return {
       ...s,
-      messages: withoutTransientImages(s.messages),
+      ...(s.messagesLoaded === false ? { messagesLoaded: undefined } : {}),
+      messages,
       ...(s.settings
         ? { settings: { ...rest, apiKey: "" } as AISettings }
         : {}),
@@ -140,6 +158,12 @@ export async function saveSessions(sessions: ChatSession[]): Promise<void> {
   } else {
     lsWrite(SESSIONS_KEY, raw);
   }
+}
+
+/** Read one full session (messages included) from the saved copy. */
+export async function loadSessionById(id: string): Promise<ChatSession | null> {
+  const sessions = await loadSessions();
+  return sessions.find((session) => session.id === id) ?? null;
 }
 
 export async function loadActiveSessionId(): Promise<string | null> {

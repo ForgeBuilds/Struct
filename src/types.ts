@@ -125,6 +125,10 @@ export interface ChatSession {
   updatedAt: number;
   /** Per-session AI settings (model/provider) so each chat tab can use a different AI. */
   settings?: AISettings;
+  /** Messages are in memory (false = metadata only, reloaded from disk on open). */
+  messagesLoaded?: boolean;
+  /** Message count kept while the messages are unloaded. */
+  messageCount?: number;
 }
 
 export interface AISettings {

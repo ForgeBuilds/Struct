@@ -185,7 +185,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1220, height: 820, minWidth: 720, minHeight: 480, show: false,
     frame: true, autoHideMenuBar: true, backgroundColor: '#1f1f1f', title: 'Struct',
-    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
   })
   const devUrl = process.env.NEO_DEV_SERVER_URL
   let devLoadPending = Boolean(devUrl)
@@ -258,7 +258,7 @@ async function openDesktopWindow(display) {
   desktopWindow = new BrowserWindow({
     width: 1180, height: 800, minWidth: 720, minHeight: 480, show: false,
     frame: true, autoHideMenuBar: true, backgroundColor: '#1f1f1f', title: 'Struct Desktop',
-    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
   })
   desktopWindow.once('ready-to-show', () => { if (desktopWindow) desktopWindow.show() })
   desktopWindow.on('closed', () => { desktopWindow = undefined })
@@ -987,6 +987,7 @@ async function createBrowserPreview(a) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
       partition: 'browser-preview',
     },
   })
@@ -1594,6 +1595,7 @@ async function invoke(cmd, a) {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        spellcheck: false,
       },
     })
     freeLLMAPIWindow.on('closed', () => { freeLLMAPIWindow = undefined })

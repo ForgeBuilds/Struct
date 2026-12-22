@@ -948,12 +948,28 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     },
     buildBody: (s, history, opts) => ({
       model: s.model,
-      system: s.systemPrompt,
+      // Cache the long stable prefix (system prompt + tool schemas) so later
+      // rounds only pay full price for the new messages.
+      system: [
+        {
+          type: "text",
+          text: s.systemPrompt,
+          cache_control: { type: "ephemeral" },
+        },
+      ],
       messages: toAnthropicMessages(history),
       max_tokens: opts?.maxOutputTokens ?? 8192,
       temperature: s.temperature,
       stream: true,
-      ...(opts?.enableTools ? { tools: anthropicTools(opts) } : {}),
+      ...(opts?.enableTools
+        ? {
+            tools: anthropicTools(opts).map((tool, index, all) =>
+              index === all.length - 1
+                ? { ...tool, cache_control: { type: "ephemeral" } }
+                : tool,
+            ),
+          }
+        : {}),
     }),
     extractDelta: (j) => {
       const obj = j as AnthropicShape;

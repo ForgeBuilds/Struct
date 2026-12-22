@@ -5,7 +5,7 @@
 //author of this entire codebase is Madhusudhan thapa (madhusudhant207@gmail.com) and coding agents
 // See LICENSE file in the project root for full license information.
 //cant guarantee that this codebase is free of bugs or security vulnerabilities. Use at your own risk. The author is not responsible for any damage or loss caused by the use of this codebase.
-//also cant assure you this will always stay opensource
+//
 //       last modified : 10/10/26
 import { lazy, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
@@ -34,6 +34,7 @@ import {
   hasSavedSettings,
   loadSessions,
   saveSessions,
+  loadSessionById,
   loadActiveSessionId,
   saveActiveSessionId,
 } from "./store";
@@ -75,6 +76,7 @@ import {
   resolveContextLimit,
   type ContextLimitInfo,
 } from "./contextLimits";
+import { compactHistory } from "./historyCompaction";
 import { normalizeBrowserPreviewUrl, type BrowserPreviewTab } from "./browserPreview";
 import {
   buildAttachmentContext,
@@ -375,6 +377,34 @@ interface SwarmAgentView {
   desktop?: string;
 }
 
+/** Keep only the newest screenshot payloads and hidden attachment context. */
+function pruneTransientPayloads(messages: Message[]): Message[] {
+  let imagesKept = 0;
+  let contextsKept = 0;
+  let changed = false;
+  const out = [...messages];
+  for (let index = out.length - 1; index >= 0; index -= 1) {
+    const message = out[index];
+    const hasImages = Boolean(message.images?.length);
+    const hasContext = Boolean(message.context);
+    if (!hasImages && !hasContext) continue;
+    if (hasImages) imagesKept += 1;
+    if (hasContext) contextsKept += 1;
+    const dropImages = hasImages && imagesKept > 3;
+    // Attachment contents are large; keep enough recent ones for follow-ups.
+    const dropContext = hasContext && contextsKept > 20;
+    if (dropImages || dropContext) {
+      out[index] = {
+        ...message,
+        ...(dropImages ? { images: undefined } : {}),
+        ...(dropContext ? { context: undefined } : {}),
+      };
+      changed = true;
+    }
+  }
+  return changed ? out : messages;
+}
+
 export default function App() {
   // const [onOpenTerminal, setOpenTerminal] = useState(false);
   // Which tab of the bottom dock is visible (terminal/problems/debug/…).
@@ -460,6 +490,12 @@ export default function App() {
   const [message, setMessage] = useState("");
   const effortTokensRef = useRef(outputTokensForEffort("Medium"));
   const [messages, setMessages] = useState<Message[]>([]);
+  // Screenshots are only needed for the most recent rounds. Keeping every
+  // historical image in memory was ballooning long computer-use sessions
+  // into gigabytes, so prune all but the newest few after each update.
+  useEffect(() => {
+    setMessages((prev) => pruneTransientPayloads(prev));
+  }, [messages]);
   // Continuous voice conversation: listen → transcribe → send → speak → listen.
   const [voiceMode, setVoiceMode] = useState(false);
   const voiceModeRef = useRef(false);
@@ -481,6 +517,38 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  /** Latest active id for async session loads (avoids clobbering a switch). */
+  const activeSessionIdRef = useRef<string | null>(null);
+  // Keep only the active chat and the two most recent ones fully in memory.
+  // Unloaded sessions stay on disk and are read back when opened.
+  useEffect(() => {
+    if (!activeSessionId) return;
+    setSessions((prev) => {
+      let changed = false;
+      const keep = new Set(
+        [...prev]
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, 3)
+          .map((session) => session.id),
+      );
+      keep.add(activeSessionId);
+      const next = prev.map((session) => {
+        if (keep.has(session.id) || session.messagesLoaded === false || session.messages.length === 0) {
+          return session;
+        }
+        // Let the debounced save land before dropping the in-memory copy.
+        if (Date.now() - session.updatedAt < 5000) return session;
+        changed = true;
+        return {
+          ...session,
+          messagesLoaded: false,
+          messageCount: session.messages.length,
+          messages: [],
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [activeSessionId]);
   // --- Account (Supabase) state ---
   const [account, setAccount] = useState<NeoUser | null>(null);
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null);
@@ -1743,9 +1811,23 @@ export default function App() {
     setPendingQuestion(null);
     const session = sessions.find((s) => s.id === id);
     if (!session) return;
+    activeSessionIdRef.current = id;
     setActiveSessionId(id);
-    setMessages(sanitizeHistory(session.messages));
-    setActivities(restoreSessionActivities(session.activities, session.messages));
+    if (session.messagesLoaded === false) {
+      setMessages([]);
+      setActivities([]);
+      void loadSessionById(id).then((full) => {
+        if (!full || activeSessionIdRef.current !== id) return;
+        setSessions((prev) =>
+          prev.map((entry) => (entry.id === id ? { ...full, messagesLoaded: true } : entry)),
+        );
+        setMessages(sanitizeHistory(full.messages));
+        setActivities(restoreSessionActivities(full.activities, full.messages));
+      });
+    } else {
+      setMessages(sanitizeHistory(session.messages));
+      setActivities(restoreSessionActivities(session.activities, session.messages));
+    }
     setCtxReported(0);
     // Restore the AI provider/model this tab was using (fall back to global).
     if (session.settings) {
@@ -2822,6 +2904,12 @@ MCP call rules:
       const readOnlyCache = new Map<string, { ok: boolean; output: string; data?: unknown }>();
 
       while (!abortCtrl.signal.aborted) {
+        // Keep the provider conversation inside the model's context window:
+        // the oldest middle turns are dropped with an explicit marker.
+        const compaction = compactHistory(agentHistory, quickContextLimit(settings).limit);
+        if (compaction.compacted) {
+          agentHistory.splice(0, agentHistory.length, ...compaction.history);
+        }
         const round = await streamRound(
           agentHistory,
           agentic,

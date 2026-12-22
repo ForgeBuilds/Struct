@@ -1255,7 +1255,7 @@ export default function AIComposer({
                     />
                   </div>
                 </div>
-
+                  {/*this is the model popover panels contents, especially the "FAV, "ALl" parts*/}
                 <div
                   role="tablist"
                   aria-label="Filter models"
@@ -1288,7 +1288,8 @@ export default function AIComposer({
                     >
                       <path d="M8 1.6L9.95 5.55L14.3 6.18L11.15 9.25L11.89 13.58L8 11.53L4.11 13.58L4.85 9.25L1.7 6.18L6.05 5.55L8 1.6Z" />
                     </svg>
-                    <span>fav</span>
+                    
+                    <span>Fav</span>
                     {favCount > 0 && (
                       <span className="text-[11.5px] font-normal opacity-75">{favCount}</span>
                     )}
@@ -1303,7 +1304,7 @@ export default function AIComposer({
                     }}
                     className={`aic-model-filter-pill ${filterTab === "all" ? "active" : ""}`}
                   >
-                    <span>all</span>
+                    <span>All</span>
                     <span className="text-[11.5px] font-normal opacity-70">{models.length}</span>
                   </button>
                 </div>
