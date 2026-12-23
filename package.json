@@ -30,7 +30,11 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify": "npm run verify:types && npm run verify:lint && npm run verify:test",
+    "verify:types": "tsc -b",
+    "verify:lint": "eslint .",
+    "verify:test": "vitest run"
   },
   "dependencies": {
     "@canvasjs/react-charts": "^1.0.2",

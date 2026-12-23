@@ -1,0 +1,80 @@
+name: Verify
+
+# Fast correctness gate: types, lint/static rules, unit tests and plain-JS
+# syntax on Linux, then the same verify run on Windows and macOS so platform
+# assumptions (paths, line endings, native deps) fail here instead of at release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Types, lint, tests, syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check (tsc)
+        run: npm run verify:types
+
+      - name: Lint and static rules
+        run: npm run verify:lint
+
+      - name: Unit tests
+        run: npm run verify:test
+
+      - name: Syntax-check plain JS entrypoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r file; do
+            if ! node --check "$file"; then failed=1; fi
+          done < <(git ls-files '*.cjs' '*.mjs')
+          exit "$failed"
+
+  os-compat:
+    name: OS compat (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux is fully covered by the `checks` job above.
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify (types, lint, tests)
+        run: npm run verify

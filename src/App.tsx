@@ -511,6 +511,7 @@ export default function App() {
   // historical image in memory was ballooning long computer-use sessions
   // into gigabytes, so prune all but the newest few after each update.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune transient payloads after each update
     setMessages((prev) => pruneTransientPayloads(prev));
   }, [messages]);
   // Continuous voice conversation: listen → transcribe → send → speak → listen.
@@ -540,6 +541,7 @@ export default function App() {
   // Unloaded sessions stay on disk and are read back when opened.
   useEffect(() => {
     if (!activeSessionId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- unload inactive sessions from memory
     setSessions((prev) => {
       let changed = false;
       const keep = new Set(
@@ -2506,15 +2508,14 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
       }
       const utterance = new SpeechSynthesisUtterance(clean);
       let settled = false;
-      let timer: number | undefined;
       const finish = () => {
         if (settled) return;
         settled = true;
-        if (timer) window.clearTimeout(timer);
+        window.clearTimeout(timer);
         resolve();
       };
       // Windows can silently drop speak() after cancel(): never hang the loop.
-      timer = window.setTimeout(finish, Math.min(120_000, 5_000 + clean.length * 60));
+      const timer = window.setTimeout(finish, Math.min(120_000, 5_000 + clean.length * 60));
       utterance.onend = finish;
       utterance.onerror = finish;
       window.speechSynthesis.cancel();
@@ -2587,6 +2588,7 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
     analyser.fftSize = 1024;
     source.connect(analyser);
     const data = new Uint8Array(analyser.fftSize);
+    // eslint-disable-next-line react-hooks/purity -- monotonic clock for silence detection, not render output
     const startedAt = performance.now();
     let spoke = false;
     let silenceSince = 0;

@@ -124,7 +124,7 @@ export async function saveSessions(sessions: ChatSession[]): Promise<void> {
   // Unloaded sessions only keep their metadata in memory, so merge with the
   // copy on disk instead of overwriting their messages with an empty array.
   const existingRaw = inTauri() ? await diskRead(SESSIONS_KEY) : lsRead(SESSIONS_KEY);
-  let onDisk: ChatSession[] = [];
+  let onDisk: ChatSession[];
   try {
     const parsed = existingRaw ? JSON.parse(existingRaw) : [];
     onDisk = Array.isArray(parsed) ? parsed : [];

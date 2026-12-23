@@ -380,6 +380,7 @@ export default function AIComposer({
   // Debounced workspace search for @ mentions.
   useEffect(() => {
     if (completion?.kind !== "mention" || !onMentionSearch) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clear stale mention results
       setMentionResults([]);
       return;
     }
