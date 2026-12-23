@@ -60,7 +60,6 @@ import UpdateNotification from "../components/UpdateNotification";
 import QNA, { type QnaAnswer, type QnaQuestion } from "./utils/QNA";
 import AIComposer from "./components/ui/ai-prompt-composer";
 import BrowserPreview from "./components/BrowserPreview";
-import { Oval } from "react-loader-spinner";
 import MediaEditor from "./components/MediaEditor";
 import AgentRelay from "./components/AgentRelay";
 import {BorderBeam} from "border-beam";
@@ -105,6 +104,7 @@ import type { ProviderSpec } from "./providers";
 import { brandForAgent } from "./agentBrand";
 import type { ProviderId } from "./types";
 import AgenticActivity from "./components/AgenticActivity";
+import ReasoningPanel from "./components/ReasoningPanel";
 import PermissionMenu from "./components/PermissionMenu";
 import {
   AGENTIC_PROMPT,
@@ -607,6 +607,10 @@ export default function App() {
   // text is derived from it, but the derivation (stripping tool-call markup)
   // is far too expensive to run on every delta — see scheduleStreamingAssistantContent.
   const streamRawRef = useRef("");
+  // Offset in the raw stream where the current round's answer begins. Earlier
+  // rounds ended in tool calls, so their narration is reasoning, not answer:
+  // the visible answer area only shows text from this offset on.
+  const answerStartRef = useRef(0);
   // Identifies the current streaming run. A previous run that is still
   // unwinding must not flush its pending text into the next run's bubble.
   const streamRunRef = useRef(0);
@@ -1595,6 +1599,19 @@ export default function App() {
     });
   };
 
+  /** Append a finished tool round's narration to the trailing assistant's reasoning. */
+  const appendLastAssistantReasoning = (text: string) => {
+    if (!mountedRef.current) return;
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last || last.role !== "assistant") return prev;
+      const reasoning = last.reasoning ? `${last.reasoning}\n\n${text}` : text;
+      const copy = [...prev];
+      copy[copy.length - 1] = { ...last, reasoning };
+      return copy;
+    });
+  };
+
   // Network providers can deliver dozens of tiny deltas per frame. Coalesce
   // those updates so markdown parsing and the rest of the chat shell do not
   // rerender for every token.
@@ -1615,7 +1632,7 @@ export default function App() {
       const pending = state.pending;
       state.pending = "";
       if (!pending) return;
-      const shown = stabilizeStreamingMarkdown(stripToolCalls(pending));
+      const shown = stabilizeStreamingMarkdown(stripToolCalls(pending.slice(answerStartRef.current)));
       streamedContentRef.current = shown;
       setLastAssistantContent(shown);
     }, 30);
@@ -1637,7 +1654,7 @@ export default function App() {
     if (state.pending) {
       const pending = state.pending;
       state.pending = "";
-      const shown = stabilizeStreamingMarkdown(stripToolCalls(pending));
+      const shown = stabilizeStreamingMarkdown(stripToolCalls(pending.slice(answerStartRef.current)));
       streamedContentRef.current = shown;
       setLastAssistantContent(shown);
     }
@@ -1664,6 +1681,7 @@ export default function App() {
     streamRenderRef.current.pending = "";
     streamRawRef.current = "";
     streamedContentRef.current = "";
+    answerStartRef.current = 0;
   };
 
   const stopChat = () => {
@@ -2944,6 +2962,7 @@ MCP call rules:
         if (compaction.compacted) {
           agentHistory.splice(0, agentHistory.length, ...compaction.history);
         }
+        answerStartRef.current = streamRawRef.current.length;
         const round = await streamRound(
           agentHistory,
           agentic,
@@ -3035,6 +3054,19 @@ MCP call rules:
             continue;
           }
           break;
+        }
+
+        // This round asked for tools, so its narration was reasoning, not the
+        // answer: move it into the collapsible reasoning panel and clear the
+        // answer area for the round that follows.
+        if (calls.length > 0) {
+          const reasoned = stripToolCalls(round.text).trim();
+          if (reasoned) {
+            appendLastAssistantReasoning(reasoned);
+            answerStartRef.current = streamRawRef.current.length;
+            flushStreamingAssistantContent(runId);
+            setLastAssistantContent("");
+          }
         }
 
         // Plain prose rounds (thinking out loud between calls) don't consume
@@ -3573,7 +3605,9 @@ MCP call rules:
       }
       // Derive the committed text from the complete raw text so nothing can be
       // lost, even if the last frame was never rendered.
-      const finalVisible = stabilizeStreamingMarkdown(stripToolCalls(streamRawRef.current)).trim();
+      const finalVisible = stabilizeStreamingMarkdown(
+        stripToolCalls(streamRawRef.current.slice(answerStartRef.current)),
+      ).trim();
       if (finalVisible) {
         setLastAssistantContent(finalVisible);
       } else if (ranTools > 0) {
@@ -3606,7 +3640,7 @@ MCP call rules:
         flushStreamingAssistantContent(runId);
         // Derive the partial text from the complete raw text so nothing is
         // lost, even if the last frame was never rendered.
-        const partial = stripToolCalls(streamRawRef.current).trim();
+        const partial = stripToolCalls(streamRawRef.current.slice(answerStartRef.current)).trim();
         if (partial) {
           setLastAssistantContent(partial);
         } else {
@@ -4336,24 +4370,10 @@ const handleAnimationComplete = () => {
                                 {labelForMessage(msg)}
                               </span>
                             </div>
-                            {activities.filter((item) => item.messageIndex === index).length === 0 &&
-                              pendingApproval?.messageIndex !== index && (
-                                <span className="flex h-[26px] items-center gap-1.5 text-[12px] leading-[18px] text-[var(--text-muted)]">
-                                  <Oval
-                                    height={14}
-                                    width={14}
-                                    color="var(--accent)"
-                                    secondaryColor="var(--fill-3)"
-                                    strokeWidth={2}
-                                    strokeWidthSecondary={2}
-                                    visible
-                                    ariaLabel="thinking"
-                                  />
-                                  <span className="font-medium">
-                                    {t("app.thinking")}…
-                                  </span>
-                                </span>
-                              )}
+                            <ReasoningPanel
+                              text={msg.reasoning}
+                              live={isLoading && index === messages.length - 1}
+                            />
                             <AgenticActivity
                               items={activities.filter((item) => item.messageIndex === index)}
                               pending={pendingApproval?.messageIndex === index ? pendingApproval : null}
@@ -4379,6 +4399,10 @@ const handleAnimationComplete = () => {
                               )}
                               
                             </div>
+                            <ReasoningPanel
+                              text={msg.reasoning}
+                              live={isLoading && index === messages.length - 1}
+                            />
                             <AgenticActivity
                               items={activities.filter((item) => item.messageIndex === index)}
                               pending={pendingApproval?.messageIndex === index ? pendingApproval : null}

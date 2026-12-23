@@ -192,6 +192,7 @@
   "activity.deny": "Negar",
   "activity.approve": "Aprovar",
   "activity.working": "Trabalhando",
+  "activity.reasoning": "Raciocínio",
   "activity.agentActivity": "Atividade do agente",
   "activity.toolsUsed": "{count} ferramenta(s) usada(s)",
   "activity.using": "Usando",

@@ -192,6 +192,7 @@
   "activity.deny": "拒否",
   "activity.approve": "承認",
   "activity.working": "作業中",
+  "activity.reasoning": "推論",
   "activity.agentActivity": "エージェントのアクティビティ",
   "activity.toolsUsed": "{count} 個のツールを使用",
   "activity.using": "使用中",

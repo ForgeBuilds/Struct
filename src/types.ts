@@ -111,6 +111,10 @@ export interface Message {
    *  rendered in the chat bubble — a large file must not turn the message into
    *  a wall of text. */
   context?: string;
+  /** The agent's narration from tool rounds that were followed by more work.
+   *  Shown in a collapsible panel, kept out of the final answer, and never
+   *  sent back to the provider. */
+  reasoning?: string;
   /** Files/folders attached to a user message, shown as chips. */
   attachments?: MessageAttachment[];
 }

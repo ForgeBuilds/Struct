@@ -196,6 +196,7 @@
   "activity.deny": "Deny",
   "activity.approve": "Approve",
   "activity.working": "Working",
+  "activity.reasoning": "Reasoning",
   "activity.agentActivity": "Agent activity",
   "activity.toolsUsed": "{count} tool{plural} used",
   "activity.using": "Using",

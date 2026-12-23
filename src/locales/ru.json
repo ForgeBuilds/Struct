@@ -192,6 +192,7 @@
   "activity.deny": "Отклонить",
   "activity.approve": "Одобрить",
   "activity.working": "Работаю",
+  "activity.reasoning": "Рассуждение",
   "activity.agentActivity": "Активность агента",
   "activity.toolsUsed": "Использовано инструментов: {count}",
   "activity.using": "Использую",

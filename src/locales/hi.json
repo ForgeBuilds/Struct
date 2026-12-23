@@ -192,6 +192,7 @@
   "activity.deny": "अस्वीकार करें",
   "activity.approve": "स्वीकृत करें",
   "activity.working": "कार्यरत",
+  "activity.reasoning": "तर्क",
   "activity.agentActivity": "एजेंट गतिविधि",
   "activity.toolsUsed": "{count} टूल उपयोग किए गए",
   "activity.using": "उपयोग कर रहा है",

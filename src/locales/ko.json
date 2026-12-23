@@ -192,6 +192,7 @@
   "activity.deny": "거부",
   "activity.approve": "승인",
   "activity.working": "작업 중",
+  "activity.reasoning": "추론",
   "activity.agentActivity": "에이전트 활동",
   "activity.toolsUsed": "{count}개 도구 사용됨",
   "activity.using": "사용 중",

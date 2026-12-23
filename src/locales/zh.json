@@ -192,6 +192,7 @@
   "activity.deny": "拒绝",
   "activity.approve": "批准",
   "activity.working": "工作中",
+  "activity.reasoning": "推理",
   "activity.agentActivity": "代理活动",
   "activity.toolsUsed": "已使用 {count} 个工具",
   "activity.using": "正在使用",
