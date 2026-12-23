@@ -79,6 +79,9 @@ function startProxy(wsPort, vncPort) {
  * renderer's noVNC client connects to.
  */
 async function start(args = {}) {
+  if (process.platform !== 'linux') {
+    throw new Error('VNC mirroring is only supported on Linux.')
+  }
   const display = String(args.id || args.display || '').trim()
   if (!display) throw new Error('vnc_start needs the virtual desktop id (e.g. ":90")')
 
@@ -136,7 +139,8 @@ async function start(args = {}) {
   }
 
   const wss = startProxy(wsPort, vncPort)
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
+    wss.once('error', reject)
     if (wss.address()) resolve(undefined)
     else wss.once('listening', () => resolve(undefined))
   })

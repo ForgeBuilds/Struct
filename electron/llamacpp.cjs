@@ -127,7 +127,7 @@ async function detectHardware() {
     freeRamBytes: os.freemem(),
     freeDiskBytes,
     /** llama.cpp CPU builds need a 64-bit host (x86_64 / arm64). */
-    supportedArch: arch === 'x64' || arch === 'arm64',
+    supportedArch: (arch === 'x64' || arch === 'arm64') && runtimeAsset() !== null,
     /** True when the host exposes AVX2 (x64) — noticeably faster inference. */
     hasAvx2: detectAvx2(arch, features),
   }
@@ -422,6 +422,8 @@ function hasVulkan() {
 
 /** A real GPU (not just a software Vulkan device) is present. */
 function hasGpu() {
+  // Metal is always available on the supported macOS build.
+  if (process.platform === 'darwin') return true
   if (process.platform === 'linux') {
     try {
       for (const card of readdirSync('/sys/class/drm')) {
@@ -1149,7 +1151,14 @@ async function startServer(modelId, options = {}) {
 
   const proc = spawn(serverBinaryPath(), args, {
     cwd: runtimeDir(),
-    env: { ...process.env, LD_LIBRARY_PATH: runtimeDir() },
+    env: {
+      ...process.env,
+      ...(process.platform === 'darwin'
+        ? { DYLD_LIBRARY_PATH: runtimeDir() }
+        : process.platform === 'win32'
+          ? { PATH: `${runtimeDir()};${process.env.PATH || ''}` }
+          : { LD_LIBRARY_PATH: runtimeDir() }),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -1189,6 +1198,14 @@ async function deleteLocalModel(id) {
   if (typeof id !== 'string' || id.length > 255 || !/^[^/\\]+\.gguf$/i.test(id)) {
     throw new Error('Invalid local model ID.')
   }
+  // Windows keeps the GGUF locked while llama-server has it mapped.
+  if (server.proc && server.proc.exitCode === null && server.modelId === id) {
+    try {
+      await stopServer()
+    } catch {
+      /* best effort */
+    }
+  }
   const dir = modelsDir()
   const modelPath = join(dir, id)
   // Deleting a split set's first shard removes the whole set.
@@ -1206,13 +1223,35 @@ async function deleteLocalModel(id) {
     }
   }
   let removed = false
+  let failure = ''
   for (const target of targets) {
-    try {
-      await rm(target)
-      if (target === modelPath) removed = true
-    } catch {
-      /* already gone */
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await rm(target)
+        if (target === modelPath) removed = true
+        break
+      } catch (error) {
+        const code = error && error.code ? error.code : ''
+        if (code === 'ENOENT') {
+          // Already gone counts as deleted.
+          if (target === modelPath) removed = true
+          break
+        }
+        // Antivirus / mmap can hold the file for a moment on Windows.
+        if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          continue
+        }
+        failure = `${basename(target)}: ${code || (error && error.message) || 'unknown error'}`
+        break
+      }
     }
+    if (failure) break
+  }
+  if (!removed && failure) {
+    throw new Error(
+      `Could not delete ${id} (${failure}). Stop the local model server, close any app using the file, and try again.`,
+    )
   }
   return { id: removed ? id : null }
 }

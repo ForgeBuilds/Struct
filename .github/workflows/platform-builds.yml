@@ -28,6 +28,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run tests
+        run: npm test
+
       - name: Generate icons
         run: npm run icons
 
@@ -50,10 +53,13 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
 
       - name: Install RPM build tools
-        run: sudo apt-get update && sudo apt-get install -y rpm
+        run: sudo apt-get update && sudo apt-get install -y rpm xvfb
 
       - name: Build Linux installers
         run: npm run build:desktop:unsigned -- --linux AppImage deb rpm
+
+      - name: Smoke-launch the packaged app
+        run: node scripts/smoke-launch.mjs
 
       - name: Upload Linux installers
         uses: actions/upload-artifact@v4
@@ -81,6 +87,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run tests
+        run: npm test
 
       - name: Generate icons
         run: npm run icons
@@ -110,6 +119,9 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      - name: Smoke-launch the packaged app
+        run: node scripts/smoke-launch.mjs
+
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
         with:
@@ -133,6 +145,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run tests
+        run: npm test
 
       - name: Generate icons
         run: npm run icons
@@ -166,6 +181,9 @@ jobs:
         run: npm run build:desktop:unsigned -- --win nsis
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Smoke-launch the packaged app
+        run: node scripts/smoke-launch.mjs
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4

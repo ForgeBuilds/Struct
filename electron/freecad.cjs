@@ -277,6 +277,9 @@ async function launch(app) {
     stdio: 'ignore',
     windowsHide: false,
   })
+  child.on('error', (error) => {
+    console.error('[freecad] Failed to launch:', error)
+  })
   child.unref()
 
   // Give the GUI and the addon's auto-start timer time to come up. A timeout is

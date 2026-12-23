@@ -1,4 +1,3 @@
-
 {
   "app.settings": "Settings",
   "app.account": "Account",
@@ -817,5 +816,6 @@
   "update.stale": "Could not reach GitHub — showing the last known release.",
   "update.checking": "Checking for updates…",
   "update.upToDate": "You are up to date on v{version}.",
-  "update.checkFailed": "Could not check for updates. You can still open the releases page."
+  "update.checkFailed": "Could not check for updates. You can still open the releases page.",
+  "update.desktopOnly": "Update checks run in the desktop app."
 }

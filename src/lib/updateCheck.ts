@@ -51,9 +51,9 @@ export interface AssetEntry {
 
 /** GitHub Releases API endpoint used by both the top bar and the updater. */
 export const RELEASE_URL =
-  "https://api.github.com/repos/Lumorix-studios/Struct/releases/latest";
-export const RELEASES_PAGE = "https://github.com/Lumorix-studios/Struct/releases";
-export const REPO_PAGE = "https://github.com/Lumorix-studios/Struct";
+  "https://api.github.com/repos/ForgeBuilds/Struct/releases/latest";
+export const RELEASES_PAGE = "https://github.com/ForgeBuilds/Struct/releases";
+export const REPO_PAGE = "https://github.com/ForgeBuilds/Struct";
 
 // ---------------------------------------------------------------------------
 // Version helpers

@@ -27,7 +27,10 @@ function run(cmd, args, timeout = 4000) {
 /** PATH lookup that also honours Windows PATHEXT. */
 function which(bin) {
   const path = process.env.PATH || ''
-  const dirs = path.split(process.platform === 'win32' ? ';' : ':').filter(Boolean)
+  const dirs = [
+    ...(process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : []),
+    ...path.split(process.platform === 'win32' ? ';' : ':').filter(Boolean),
+  ]
   const exts =
     process.platform === 'win32'
       ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
@@ -95,12 +98,27 @@ async function listeningPorts() {
       }
     }
   } else if (process.platform === 'win32') {
-    const out = await run('netstat', ['-ano', '-p', 'tcp'])
-    for (const line of out.split('\n')) {
-      const parts = line.trim().split(/\s+/)
-      if (parts[0] !== 'TCP' || parts[3] !== 'LISTENING' || !parts[1]) continue
-      const port = Number(parts[1].slice(parts[1].lastIndexOf(':') + 1))
-      if (port) rows.push({ port, pid: Number(parts[4]) || null })
+    // netstat's State column is localized; ask PowerShell for structured rows.
+    const out = await run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Get-NetTCPConnection -State Listen | Select-Object LocalPort,OwningProcess | ConvertTo-Json -Compress',
+    ])
+    try {
+      const parsed = JSON.parse(out || '[]')
+      for (const row of Array.isArray(parsed) ? parsed : [parsed]) {
+        const port = Number(row.LocalPort)
+        if (port) rows.push({ port, pid: Number(row.OwningProcess) || null })
+      }
+    } catch {
+      const fallback = await run('netstat', ['-ano', '-p', 'tcp'])
+      for (const line of fallback.split('\n')) {
+        const parts = line.trim().split(/\s+/)
+        if (parts[0] !== 'TCP' || !parts[1] || !/LISTEN/i.test(parts[3] || '')) continue
+        const port = Number(parts[1].slice(parts[1].lastIndexOf(':') + 1))
+        if (port) rows.push({ port, pid: Number(parts[4]) || null })
+      }
     }
   }
   // One row per port (ss/netstat list IPv4 and IPv6 separately).
@@ -265,7 +283,7 @@ function availableRuntimes() {
     { id: 'uvx', name: 'uvx' },
     { id: 'bunx', name: 'bunx' },
     { id: 'docker', name: 'docker' },
-    { id: 'python3', name: 'python3' },
+    { id: process.platform === 'win32' ? 'python' : 'python3', name: 'python' },
   ]
     .map((runtime) => ({ ...runtime, path: which(runtime.id) }))
     .filter((runtime) => runtime.path)

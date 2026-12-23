@@ -40,7 +40,11 @@ const VIDEO_EXTS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
 const extOf = (p: string) => (p.split(".").pop() ?? "").toLowerCase();
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const clamp01 = (v: number) => clamp(v, 0, 1);
-const shQuote = (p: string) => `'${p.replace(/'/g, `'\\''`)}'`;
+const isWindowsShell =
+  typeof window !== "undefined" && window.neoDesktop?.platform === "win32";
+/** Quote for the shell run_command actually uses (PowerShell on Windows). */
+const shQuote = (p: string) =>
+  isWindowsShell ? `'${p.replace(/'/g, "''")}'` : `'${p.replace(/'/g, `'\\''`)}'`;
 
 async function runShell(
   command: string,
@@ -679,10 +683,9 @@ export default function MediaEditor({
       60,
     );
     if (res.exitCode !== 0) return null;
-    const b64 = await runShell(`base64 -w0 ${shQuote(tmp)}`, 30);
+    const dataUrl = await invoke<string>("fs_read_file_base64", { path: tmp }).catch(() => null);
     void invoke("fs_delete_file", { path: tmp }).catch(() => undefined);
-    if (b64.exitCode !== 0 || !b64.stdout.trim()) return null;
-    return `data:image/jpeg;base64,${b64.stdout.trim()}`;
+    return dataUrl;
   }, []);
 
   const probeVideo = useCallback(async (path: string) => {
@@ -715,10 +718,9 @@ export default function MediaEditor({
       120,
     );
     if (res.exitCode !== 0) return null;
-    const b64 = await runShell(`base64 -w0 ${shQuote(tmp)}`, 30);
+    const dataUrl = await invoke<string>("fs_read_file_base64", { path: tmp }).catch(() => null);
     void invoke("fs_delete_file", { path: tmp }).catch(() => undefined);
-    if (b64.exitCode !== 0 || !b64.stdout.trim()) return null;
-    return `data:image/jpeg;base64,${b64.stdout.trim()}`;
+    return dataUrl;
   }, []);
 
   

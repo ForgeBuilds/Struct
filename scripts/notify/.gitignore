@@ -1,0 +1,5 @@
+# Real recipient exports, credentials and send logs stay out of git.
+recipients.csv
+recipients.json
+sent-log.jsonl
+.env

@@ -200,6 +200,23 @@ function createWindow() {
       mainWindow?.webContents?.send('neo:deep-link', url)
     }
   })
+  // CI smoke test: load the renderer, then exit cleanly.
+  if (process.argv.includes('--smoke-test')) {
+    const smokeTimeout = setTimeout(() => {
+      console.error('[electron] smoke test timed out waiting for the renderer')
+      app.exit(1)
+    }, 60_000)
+    mainWindow.webContents.once('did-finish-load', () => {
+      clearTimeout(smokeTimeout)
+      console.log('[electron] smoke test: renderer loaded')
+      setTimeout(() => app.exit(0), 1500)
+    })
+    mainWindow.webContents.once('did-fail-load', (_event, code, description) => {
+      clearTimeout(smokeTimeout)
+      console.error('[electron] smoke test: renderer failed', code, description)
+      app.exit(1)
+    })
+  }
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, description, failedUrl, isMainFrame) => {
     if (!isMainFrame || !devLoadPending || !devUrl || devFallbackStarted) return
     devFallbackStarted = true
@@ -419,7 +436,7 @@ function runBackgroundCommand(command, cwd) {
 function runCommand(a) {
   const command = String(a.command || '')
   // The agent must never be able to kill Struct itself by name or pid.
-  const destructive = /(pkill|killall|kill|xkill|wmctrl\s+-c)/i.test(command)
+  const destructive = /(pkill|killall|kill|xkill|wmctrl\s+-c|taskkill|stop-process)/i.test(command)
   if (destructive) {
     const targetsSelf =
       command.includes(String(process.pid)) ||
@@ -636,6 +653,10 @@ async function startOllama() {
       await installOllama()
     }
     ollamaChild = spawn(ollBin(), ['serve'], { stdio: 'ignore', windowsHide: true })
+    ollamaChild.on('error', (error) => {
+      console.error('[ollama] Failed to start:', error)
+      ollamaChild = null
+    })
     ollamaChild.on('exit', () => { ollamaChild = null })
     if (ollamaChild.unref) ollamaChild.unref()
   } catch (e) { throw new Error('Failed to start Ollama: ' + e.message) }
@@ -727,7 +748,7 @@ function mcpStart(o) {
   try { mcpStopSync(id) } catch {}
   const cmd = String(o.command).trim()
   let prog = cmd, fargs = []
-  if (process.platform === 'win32' && /\.(bat|cmd)$/i.test((cmd.split(' ')[0] || ''))) { prog = 'cmd.exe'; fargs = ['/d', '/s', '/c', cmd] }
+  if (process.platform === 'win32' && !/\.exe$/i.test(cmd.split(' ')[0] || '')) { prog = 'cmd.exe'; fargs = ['/d', '/s', '/c', cmd] }
   const alist = fargs.concat(((o.args) || []).map((x) => expandEnv(String(x))))
   const envOut = Object.assign({}, process.env)
   const ex = o.env || {}
@@ -737,6 +758,10 @@ function mcpStart(o) {
   const child = spawn(prog, alist, { cwd: cwdV, env: envOut, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   const st = { child, buf: '', queue: [], waiters: [], tail: [] }
   mcpProcs.set(id, st)
+  child.on('error', (error) => {
+    console.error('[mcp] Failed to start', id, error)
+    if (mcpProcs.get(id) === st) mcpProcs.delete(id)
+  })
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (c) => {
     st.buf += c
@@ -1619,7 +1644,7 @@ async function invoke(cmd, a) {
     const p = String(a.path)
     const buf = await readFile(p).catch((e) => { throw new Error('Failed to read ' + p + ': ' + e.message) })
     const ext = (p.split('.').pop() || '').toLowerCase()
-    const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav' }[ext] || 'application/octet-stream'
+    const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', svg: 'image/svg+xml', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav' }[ext] || 'application/octet-stream'
     return `data:${mime};base64,${buf.toString('base64')}`
   }
   if (cmd === 'fs_write_file_base64') {
@@ -1953,7 +1978,13 @@ function launchDl(a) {
     spawnOptions.shell = isLinux
   }
 
-  const child = spawn(t, [], spawnOptions)
+  const opener = process.platform === 'darwin' ? 'open' : t
+  const openerArgs = process.platform === 'darwin' ? [t] : []
+  const child = spawn(opener, openerArgs, spawnOptions)
+  child.on('error', (error) => {
+    console.error('[launch] Could not open the download:', error)
+    try { app.quit() } catch {}
+  })
   if (child.unref) child.unref()
   // On non-Windows, give a slightly longer timeout for process startup
   const timeoutMs = isWindows ? 1500 : 2500

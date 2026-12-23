@@ -443,12 +443,16 @@ export default function App() {
    *  "Help → Check for Updates…" always re-prompts. Wrapped in `useCallback`
    *  so the startup effect below can depend on it without re-firing. */
   const runUpdateCheck = useCallback(async (force: boolean) => {
-    if (!isNativeRuntime()) return;
+    if (!isNativeRuntime()) {
+      if (force) setUpdateStatus(t("update.desktopOnly"));
+      return;
+    }
     try {
       if (force) clearDismissedUntil();
       const current = await APP_VERSION;
       if (force) setUpdateStatus(t("update.checking"));
       const result = await checkForUpdate(current);
+      console.info("[update]", current, result.latestVersion, result.error ?? "ok");
       if (!result.isUpdateAvailable) {
         setUpdateNotification(null);
         if (force) {
@@ -2469,10 +2473,20 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
         return;
       }
       const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.onend = () => resolve();
-      utterance.onerror = () => resolve();
+      let settled = false;
+      let timer: number | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) window.clearTimeout(timer);
+        resolve();
+      };
+      // Windows can silently drop speak() after cancel(): never hang the loop.
+      timer = window.setTimeout(finish, Math.min(120_000, 5_000 + clean.length * 60));
+      utterance.onend = finish;
+      utterance.onerror = finish;
       window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
+      window.setTimeout(() => window.speechSynthesis.speak(utterance), 0);
     });
 
   /** Transcribe one recorded segment, send it, speak the answer, listen again. */
@@ -2526,7 +2540,16 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
     voiceRecorderRef.current = recorder;
     recorder.start();
 
-    const audioContext = new AudioContext();
+    let audioContext: AudioContext;
+    try {
+      audioContext = new AudioContext();
+    } catch (error) {
+      try { recorder.stop(); } catch { /* already stopped */ }
+      setError(
+        `Audio input unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
     const source = audioContext.createMediaStreamSource(stream);
     const analyser = audioContext.createAnalyser();
     analyser.fftSize = 1024;
@@ -2593,6 +2616,13 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
       setVoiceMode(true);
       await startVoiceSegment();
     } catch (error) {
+      // Release the mic and leave voice mode off when startup fails.
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      try { voiceRecorderRef.current?.stop(); } catch { /* already stopped */ }
+      voiceRecorderRef.current = null;
+      voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+      voiceStreamRef.current = null;
       setError(
         `Microphone unavailable: ${error instanceof Error ? error.message : String(error)}`,
       );

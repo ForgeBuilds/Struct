@@ -61,10 +61,10 @@ interface OpenAiShape {
 interface AnthropicShape {
   type?: string;
   delta?: { text?: string };
-  content?: Array<{ text?: string }>;
+  content?: Array<{ type?: string; text?: string }>;
 }
 interface GoogleShape {
-  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
 }
 interface OllamaShape {
   done?: boolean;
@@ -83,10 +83,18 @@ function openAiUsage(j: unknown): { input?: number; output?: number } | null {
 
 /** Google Gemini: `usageMetadata` on each chunk / complete response. */
 function googleUsage(j: unknown): { input?: number; output?: number } | null {
-  const u = (j as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } })
-    ?.usageMetadata;
-  if (!u) return null;
-  return { input: u.promptTokenCount, output: u.candidatesTokenCount };
+  const u = (j as {
+    usageMetadata?: {
+      promptTokenCount?: number;
+      candidatesTokenCount?: number;
+      thoughtsTokenCount?: number;
+    };
+  })?.usageMetadata;
+  if (!u || (u.promptTokenCount == null && u.candidatesTokenCount == null)) return null;
+  return {
+    input: u.promptTokenCount,
+    output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0),
+  };
 }
 
 /** Anthropic: input tokens arrive in `message_start`, output tokens
@@ -94,11 +102,28 @@ function googleUsage(j: unknown): { input?: number; output?: number } | null {
 function anthropicUsage(j: unknown): { input?: number; output?: number } | null {
   const o = j as {
     type?: string;
-    message?: { usage?: { input_tokens?: number } };
-    usage?: { input_tokens?: number; output_tokens?: number };
+    message?: {
+      usage?: {
+        input_tokens?: number;
+        cache_creation_input_tokens?: number;
+        cache_read_input_tokens?: number;
+      };
+    };
+    usage?: {
+      input_tokens?: number;
+      output_tokens?: number;
+      cache_creation_input_tokens?: number;
+      cache_read_input_tokens?: number;
+    };
   };
   if (o?.type === "message_start" && o.message?.usage?.input_tokens != null) {
-    return { input: o.message.usage.input_tokens };
+    const usage = o.message.usage;
+    return {
+      input:
+        (usage.input_tokens ?? 0) +
+        (usage.cache_creation_input_tokens ?? 0) +
+        (usage.cache_read_input_tokens ?? 0),
+    };
   }
   if (o?.type === "message_delta" && o.usage?.output_tokens != null) {
     return { output: o.usage.output_tokens };
@@ -485,7 +510,7 @@ function openAiDeltaText(j: unknown): string | null {
  */
 export function buildAuthHeaders(spec: ProviderSpec, apiKey: string): Record<string, string> {
   const headers: Record<string, string> = { ...spec.extraHeaders };
-  if (spec.needsAuth && apiKey && spec.authHeader) {
+  if (apiKey && spec.authHeader) {
     headers[spec.authHeader] = spec.authScheme === "bearer" ? bearer(apiKey) : apiKey;
   }
   return headers;
@@ -517,6 +542,7 @@ function openAiCompatibleProvider(
       temperature: s.temperature,
       max_tokens: opts?.maxOutputTokens,
       stream: true,
+      stream_options: { include_usage: true },
       ...(opts?.enableTools && !nativeToolsUnsupported(s)
         ? { tools: openAiTools(opts), tool_choice: "auto" }
         : {}),
@@ -649,7 +675,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     id: "openai",
     label: "OpenAI",
     defaultBaseUrl: "https://api.openai.com/v1",
-    defaultModel: "",
+    defaultModel: "gpt-4o-mini",
     needsAuth: true,
     authHeader: "Authorization",
     authScheme: "bearer",
@@ -699,7 +725,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     authQueryParam: null,
     extraHeaders: {
       // OpenRouter recommends these for app analytics & ranking.
-      "HTTP-Referer": "https://neochat.local",
+      "HTTP-Referer": "https://github.com/ForgeBuilds/Struct",
       "X-Title": "Struct",
     },
     buildUrl: (s) => openAiCompatibleUrl(s.baseUrl),
@@ -711,12 +737,9 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       stream: true,
       // Ask for the exact token counts on the final SSE chunk.
       stream_options: { include_usage: true },
-      ...(opts?.enableTools ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
+      ...(opts?.enableTools && !nativeToolsUnsupported(s) ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
     }),
-    extractDelta: (j) => {
-      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
-      return typeof c === "string" && c.length > 0 ? c : null;
-    },
+    extractDelta: openAiDeltaText,
     extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
     extractUsage: openAiUsage,
     validateAuth: (k) =>
@@ -755,13 +778,11 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       stream: true,
       // Ask for the exact token counts on the final SSE chunk.
       stream_options: { include_usage: true },
-      ...(opts?.enableTools ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
+      ...(opts?.enableTools && !nativeToolsUnsupported(s) ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
     }),
-    extractDelta: (j) => {
-      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
-      return typeof c === "string" && c.length > 0 ? c : null;
-    },
+    extractDelta: openAiDeltaText,
     extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
+    extractUsage: openAiUsage,
     validateAuth: (k) =>
       !k
         ? "A Groq API key is required (get one at console.groq.com/keys)."
@@ -789,13 +810,11 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       max_tokens: opts?.maxOutputTokens,
       stream: true,
       stream_options: { include_usage: true },
-      ...(opts?.enableTools ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
+      ...(opts?.enableTools && !nativeToolsUnsupported(s) ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
     }),
-    extractDelta: (j) => {
-      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
-      return typeof c === "string" && c.length > 0 ? c : null;
-    },
+    extractDelta: openAiDeltaText,
     extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
+    extractUsage: openAiUsage,
     validateAuth: (k) =>
       !k
         ? "A Vercel AI Gateway key is required (create one at vercel.com/dashboard → AI Gateway)."
@@ -823,13 +842,11 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       max_tokens: opts?.maxOutputTokens,
       stream: true,
       stream_options: { include_usage: true },
-      ...(opts?.enableTools ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
+      ...(opts?.enableTools && !nativeToolsUnsupported(s) ? { tools: openAiTools(opts), tool_choice: "auto" } : {}),
     }),
-    extractDelta: (j) => {
-      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
-      return typeof c === "string" && c.length > 0 ? c : null;
-    },
+    extractDelta: openAiDeltaText,
     extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
+    extractUsage: openAiUsage,
     validateAuth: (k) =>
       !k
         ? "A Hugging Face token is required (create one at huggingface.co/settings/tokens)."
@@ -855,6 +872,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       temperature: s.temperature,
       max_tokens: opts?.maxOutputTokens,
       stream: true,
+      stream_options: { include_usage: true },
       ...(opts?.enableTools && !nativeToolsUnsupported(s)
         ? { tools: openAiTools(opts), tool_choice: "auto" }
         : {}),
@@ -943,7 +961,8 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
         throw new Error("The API endpoint must use HTTP or HTTPS.");
       }
       const path = url.pathname.replace(/\/+$/, "");
-      url.pathname = /\/v1\/messages$/i.test(path) ? path : `${path}/v1/messages`;
+      const withoutVersion = path.replace(/\/v1$/i, "");
+      url.pathname = /\/v1\/messages$/i.test(path) ? path : `${withoutVersion}/v1/messages`;
       return url.toString();
     },
     buildBody: (s, history, opts) => ({
@@ -977,7 +996,11 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       const t = obj?.delta?.text;
       return typeof t === "string" && t.length > 0 ? t : null;
     },
-    extractContent: (j) => (j as AnthropicShape)?.content?.[0]?.text ?? "",
+    extractContent: (j) =>
+      ((j as AnthropicShape)?.content ?? [])
+        .filter((block) => block.type === "text" && typeof block.text === "string")
+        .map((block) => block.text)
+        .join(""),
     extractUsage: anthropicUsage,
     validateAuth: (k) =>
       !k
@@ -998,8 +1021,19 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     authQueryParam: "key",
     extraHeaders: {},
     buildUrl: (s) => {
-      const base = s.baseUrl.replace(/\/+$/, "");
-      const url = new URL(`${base}/models/${encodeURIComponent(s.model)}:streamGenerateContent`);
+      const base = s.baseUrl.trim().replace(/\/+$/, "");
+      if (!base) throw new Error("Enter an API endpoint URL first.");
+      const url = new URL(base);
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new Error("The API endpoint must use HTTP or HTTPS.");
+      }
+      const model = s.model.trim().replace(/^models\//i, "");
+      if (!model) throw new Error("Enter a model ID first.");
+      const prefix = url.pathname.replace(/\/+$/, "");
+      url.pathname = `${prefix}/models/${model
+        .split("/")
+        .map((part) => encodeURIComponent(part))
+        .join("/")}:streamGenerateContent`;
       url.searchParams.set("key", s.apiKey);
       // Request SSE so the response streams line-by-line. Without this,
       // Google returns one big JSON array and streaming yields no deltas
@@ -1014,11 +1048,15 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
         temperature: s.temperature,
         maxOutputTokens: opts?.maxOutputTokens,
       },
-      ...(opts?.enableTools ? { tools: [{ functionDeclarations: geminiTools(opts) }] } : {}),
+      ...(opts?.enableTools && !nativeToolsUnsupported(s) ? { tools: [{ functionDeclarations: geminiTools(opts) }] } : {}),
     }),
     extractDelta: (j) => {
-      const t = (j as GoogleShape)?.candidates?.[0]?.content?.parts?.[0]?.text;
-      return typeof t === "string" && t.length > 0 ? t : null;
+      const parts = (j as GoogleShape)?.candidates?.[0]?.content?.parts ?? [];
+      const text = parts
+        .filter((part) => !part.thought && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("");
+      return text.length > 0 ? text : null;
     },
     extractContent: (j) =>
       (j as GoogleShape)?.candidates?.[0]?.content?.parts?.[0]?.text ?? "",
@@ -1047,7 +1085,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       if (url.protocol !== "http:" && url.protocol !== "https:") {
         throw new Error("The API endpoint must use HTTP or HTTPS.");
       }
-      const path = url.pathname.replace(/\/+$/, "");
+      const path = url.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "");
       url.pathname = /\/api\/chat$/i.test(path) ? path : `${path}/api/chat`;
       return url.toString();
     },
@@ -1099,14 +1137,12 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
       temperature: s.temperature,
       max_tokens: opts?.maxOutputTokens,
       stream: true,
+      stream_options: { include_usage: true },
       ...(opts?.enableTools && !nativeToolsUnsupported(s)
         ? { tools: openAiTools(opts), tool_choice: "auto" }
         : {}),
     }),
-    extractDelta: (j) => {
-      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
-      return typeof c === "string" && c.length > 0 ? c : null;
-    },
+    extractDelta: openAiDeltaText,
     extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
     extractUsage: openAiUsage,
     validateAuth: () => null,
@@ -1118,7 +1154,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     id: "custom",
     label: "Custom (OpenAI-compatible)",
     note: "Any OpenAI-compatible endpoint (e.g. a local proxy).",
-    defaultBaseUrl: "",
+    defaultBaseUrl: "http://127.0.0.1:8080/v1",
     defaultModel: "",
     needsAuth: true,
     authHeader: "Authorization",
@@ -1136,13 +1172,10 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
         ? { tools: openAiTools(opts), tool_choice: "auto" }
         : {}),
     }),
-    extractDelta: (j) => {
-      const c = (j as OpenAiShape)?.choices?.[0]?.delta?.content;
-      return typeof c === "string" && c.length > 0 ? c : null;
-    },
+    extractDelta: openAiDeltaText,
     extractContent: (j) => (j as OpenAiShape)?.choices?.[0]?.message?.content ?? "",
     extractUsage: openAiUsage,
-    validateAuth: (k) => (!k ? "An API key is required." : null),
+    validateAuth: () => null,
     authErrorHint: (status) =>
       `Request failed (${status}). Check your base URL, API key, and model in the AI Settings sidebar.`,
   },
@@ -1154,7 +1187,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
  * saved by an older version of the app).
  */
 export function getProviderSpec(settings: AISettings): ProviderSpec {
-  return PROVIDERS[settings.provider] ?? PROVIDERS.ollama;
+  return PROVIDERS[settings.provider] ?? PROVIDERS.custom;
 }
 
 /** Pick a provider by id, falling back to `ollama` for unknown ids. */

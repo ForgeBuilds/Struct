@@ -47,7 +47,11 @@ export function transcriptionTarget(settings: AISettings): TranscriptionTarget |
   if (!model) return null;
 
   const spec = getProviderSpec(settings);
-  const baseUrl = (settings.baseUrl || spec.defaultBaseUrl).trim().replace(/\/+$/, "");
+  const baseUrl = (settings.baseUrl || spec.defaultBaseUrl)
+    .trim()
+    .replace(/\/+$/, "")
+    // A pasted chat endpoint should still yield the transcription path.
+    .replace(/\/(chat\/completions|responses)$/i, "");
   if (!baseUrl) return null;
 
   return {
@@ -61,7 +65,8 @@ export function transcriptionTarget(settings: AISettings): TranscriptionTarget |
  *  override (Settings → Chat & Composer → Dictation language) wins over the
  *  system locale. */
 export function speechLanguage(override?: string | null): string | undefined {
-  const chosen = (override ?? "").trim().toLowerCase();
+  // Accept region tags (pt-BR) by keeping the primary subtag.
+  const chosen = (override ?? "").trim().toLowerCase().split("-")[0];
   if (/^[a-z]{2}$/.test(chosen)) return chosen;
   if (typeof navigator === "undefined") return undefined;
   const tag = navigator.language || "";

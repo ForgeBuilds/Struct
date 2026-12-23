@@ -190,6 +190,10 @@ const DESTRUCTIVE: ToolName[] = [
   "higgsfield_generate_video",
   "media_trim",
   "media_convert",
+  "media_editor_apply",
+  "media_frame",
+  "media_generate",
+  "media_ai_edit",
 ];
 
 export function isDestructive(name: string): boolean {
@@ -1806,14 +1810,18 @@ async function executeToolUncached(
     output:
       "Refused: you cannot see the screen (this model does not accept images — screenshot results omit the image), " +
       "so any mouse coordinates would be pure guesses. Do NOT guess coordinates. Use paths that work without vision: " +
-      'computer_key with shortcuts (e.g. "alt+F4" closes the focused window, "super" opens the launcher, "alt+Tab" switches windows), ' +
+      'computer_key with shortcuts (e.g. "alt+Tab" switches windows, "super" opens the launcher) or computer_close_app(name) to close another app, ' +
       "computer_open_app to launch programs, computer_type into the focused window, or run_command with window tools " +
       '(e.g. `wmctrl -l` lists windows, `xdotool search --name "<title>" windowclose` closes a window by title). ' +
       "If the task truly requires pointing at something visual, tell the user this model is text-only and a vision model is needed.",
   };
 
   /* ── Shared helpers for the media tools ──────────────────────────────── */
-  const shQuote = (p: string) => `'${p.replace(/'/g, `'\\''`)}'`;
+  const isWindowsShell =
+    typeof window !== "undefined" && window.neoDesktop?.platform === "win32";
+  /** Quote for the shell run_command actually uses (PowerShell on Windows). */
+  const shQuote = (p: string) =>
+    isWindowsShell ? `'${p.replace(/'/g, "''")}'` : `'${p.replace(/'/g, `'\\''`)}'`;
   const runShell = async (
     command: string,
     timeoutSecs = 300,
@@ -2148,7 +2156,7 @@ async function executeToolUncached(
             output: `git add -A failed:\n${(add.stderr || add.stdout).slice(0, 4000)}`,
           };
         }
-        const commit = await runGit(`git commit -m ${JSON.stringify(message)}`, 60);
+        const commit = await runGit(`git commit -m ${shQuote(message)}`, 60);
         return {
           ok: commit.exitCode === 0,
           output:
@@ -2736,10 +2744,8 @@ async function executeToolUncached(
           }
           let images: string[] | undefined;
           if (!noVision) {
-            const b64 = await runShell(`base64 -w0 ${shQuote(out)}`, 30);
-            if (b64.exitCode === 0 && b64.stdout.trim()) {
-              images = [`data:image/jpeg;base64,${b64.stdout.trim()}`];
-            }
+            const dataUrl = await invoke<string>("fs_read_file_base64", { path: out }).catch(() => null);
+            if (dataUrl) images = [dataUrl];
           }
           return {
             ok: true,
@@ -3211,7 +3217,7 @@ async function executeToolUncached(
           if (noVision && shot.dataUrl) {
             lines.push(
               "(Image omitted: this model cannot process images — you CANNOT see this screenshot, and the coordinate mapping above is useless to you without vision. Do NOT move/click by guessed coordinates (those tools will refuse). " +
-                "Use computer_key shortcuts (e.g. alt+F4 closes the focused window), computer_open_app, or run_command with xdotool/wmctrl instead. The saved path above is for the user/other tools.)"
+                "Use computer_close_app(name) to close the other app, computer_open_app to launch it, or computer_key for non-closing shortcuts. The saved path above is for the user/other tools.)"
             );
           }
           // Show the user the same annotated image the model received: the
@@ -3312,7 +3318,6 @@ async function executeToolUncached(
         }
       }
       case "computer_ui_tree": {
-        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{
             apps: Array<{
@@ -3345,7 +3350,6 @@ async function executeToolUncached(
         }
       }
       case "computer_click_element": {
-        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{
             role?: string;
@@ -3389,7 +3393,6 @@ async function executeToolUncached(
         }
       }
       case "computer_sequence": {
-        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{ results: Array<Record<string, unknown>> }>(
             "computer_sequence",
@@ -3408,7 +3411,6 @@ async function executeToolUncached(
         }
       }
       case "computer_scroll": {
-        if (noVision) return blindClickRefusal;
         try {
           const result = await computerInvoke<{
             pointer: { x: number; y: number };
@@ -4170,8 +4172,8 @@ Computer-use loop (follow strictly — clicking coordinates guessed from a downs
 3. \`computer_move(x, y)\` to those coordinates first — do NOT click yet. Then \`computer_screenshot\` again and check the cyan pointer marker is actually on the intended target. If it is off, recompute from the new screenshot (use the marker-vs-target offset) and move again.
 4. Only then \`computer_click()\` with NO x/y (clicks at the verified pointer), or with the same coordinates. Then \`computer_screenshot\` to verify the effect (window opened/closed, focus changed).
 5. If the effect was wrong, do NOT repeat the same click. Re-read the fresh screenshot, work out where the pointer actually was versus the target, and correct by that offset.
-If a screenshot result says the image was omitted, this model is text-only and effectively blind: computer_move/computer_click/computer_scroll will REFUSE guessed coordinates. Never invent coordinates such as (0,0) or (1,1). Instead close/focus windows with computer_key (alt+F4 closes the focused window, alt+Tab switches, super opens the launcher), launch with computer_open_app, or use run_command window tools: \`wmctrl -l\` lists windows, \`xdotool search --name "<title>" windowclose\` closes a window by title. If a task truly needs visual pointing, tell the user a vision model is required for it.
-Prefer keyboard/app interfaces over pixel-hunting whenever possible (e.g. alt+F4 to close the focused window, clicking a taskbar/dock icon is a last resort, an app's CLI/API beats the mouse entirely). Use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval. The live virtual-desktop viewer window does NOT open automatically when a virtual desktop is created: call \`desktop_show_viewer\` only when the user asked to watch, or you are about to do visible GUI work for them and they plausibly want to follow along.
+If a screenshot result says the image was omitted, this model is text-only and effectively blind: computer_move/computer_click/computer_scroll will REFUSE guessed coordinates. Never invent coordinates such as (0,0) or (1,1). Instead close/focus windows with computer_close_app(name) (never alt+F4: Struct itself has focus), computer_key (alt+Tab switches, super opens the launcher), launch with computer_open_app, or use run_command window tools: \`wmctrl -l\` lists windows, \`xdotool search --name "<title>" windowclose\` closes a window by title. If a task truly needs visual pointing, tell the user a vision model is required for it.
+Prefer keyboard/app interfaces over pixel-hunting whenever possible (e.g. computer_close_app to close another window, clicking a taskbar/dock icon is a last resort, an app's CLI/API beats the mouse entirely). Use the mouse only when there is no other interface. Clicking, typing, scrolling and launching ask for approval. The live virtual-desktop viewer window does NOT open automatically when a virtual desktop is created: call \`desktop_show_viewer\` only when the user asked to watch, or you are about to do visible GUI work for them and they plausibly want to follow along.
 Media generation (costs real money; ask approval):
 - \`media_generate(kind, prompt, model?, image_url?, duration?)\` — the unified generator: uses whichever backend is connected — OpenAI image models or Sora for video, Google Gemini image models, OpenRouter image-output models, or Higgsfield (Soul image / Kling video). It saves the result and opens it in the Media Editor for further editing. Prefer this over the Higgsfield-specific tools unless the user asked for Higgsfield models specifically.
 Higgsfield-specific (only when connected in Settings → PlugIns → Higgsfield with a funded API balance):

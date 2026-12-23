@@ -5,14 +5,7 @@
  *   https://21st.dev/@themeocean/components/ai-prompt-composer-with-model-selector
  * License: MIT
  *
- * Adapted for Struct:
- *  - demo scaffolding (theme switcher, upgrade banner, tour, Pro modal) removed
- *  - wired to the host app's provider/model/effort/attachment APIs
- *  - shadcn-ish palette replaced with Struct's CSS variables so the composer
- *    follows every theme (dark, light, custom)
- *  - the sparkle particle canvas from  the now deprecated`components/PromptBar.tsx` is kept: it
- *    fires at the highest effort level, exactly like the old bar.
- */
+ * Adapted for Struct*/
 
 import React, {
   useCallback,
@@ -237,7 +230,11 @@ async function blobToWav(blob: Blob): Promise<Blob> {
   const context = new AudioCtor();
   try {
     const decoded = await context.decodeAudioData(await blob.arrayBuffer());
-    const frames = Math.max(1, Math.ceil(decoded.duration * WAV_SAMPLE_RATE));
+    const seconds = decoded.duration;
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      throw new Error("The recording was empty.");
+    }
+    const frames = Math.max(1, Math.ceil(seconds * WAV_SAMPLE_RATE));
     const offline = new OfflineAudioContext(1, frames, WAV_SAMPLE_RATE);
     const source = offline.createBufferSource();
     source.buffer = decoded;
@@ -864,6 +861,7 @@ export default function AIComposer({
 
   /** Decode a finished recording and hand it to the host for transcription. */
   const finishRecording = async (mimeType: string) => {
+    setListening(false);
     const stream = streamRef.current;
     streamRef.current = null;
     stream?.getTracks().forEach((track) => track.stop());

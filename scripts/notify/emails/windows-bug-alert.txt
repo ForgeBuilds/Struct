@@ -1,0 +1,23 @@
+Hi {{name}},
+
+I'm Madhusudhan, I build Struct. You have an account, so I wanted to tell you directly: the Windows version has three real bugs right now.
+
+- The media editor can't open videos (an ffmpeg import error).
+- Local models won't delete from the app.
+- The microphone / Whisper doesn't work for dictation or continuous voice on some machines.
+
+None of this is on you, and I'm fixing it. Until the update lands:
+- Editor: install FFmpeg and add it to PATH (winget install Gyan.FFmpeg), then restart Struct.
+- Deleting a model: stop it first (or close Struct), then try again.
+- Voice: a hosted provider still works, or just type.
+
+Sorry about this. I'll send another note when the fix is out, or you can grab it from https://github.com/ForgeBuilds/Struct/releases
+
+If something else breaks, reply here or open an issue: https://github.com/ForgeBuilds/Struct/issues
+
+Thanks for using it.
+Madhusudhan
+https://github.com/madhusudhan-rgb · https://github.com/ForgeBuilds
+
+--
+You're getting this because you have a Struct account. Reply "unsubscribe" and I'll stop.

@@ -429,6 +429,8 @@ async function click(args) {
 }
 
 async function atspi(args, op) {
+  if (!IS_LINUX) throw new Error('The accessibility tree is only available on Linux.')
+
   const script = join(__dirname, 'computerUseAtspi.py')
   if (!existsSync(script)) throw new Error('The accessibility helper is missing.')
   const payload = JSON.stringify({ op, ...args })
