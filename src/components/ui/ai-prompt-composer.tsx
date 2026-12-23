@@ -98,6 +98,8 @@ export interface AIComposerProps {
   ctrlEnterToSend?: boolean;
   /** Max textarea height in px before it starts scrolling. */
   maxInputHeight?: number;
+  /** Card background (hex). Omit for the theme default. */
+  cardBackground?: string | null;
   /** Continuous voice conversation is active (host-managed). */
   voiceMode?: boolean;
   /** Render the continuous-voice toggle when provided. */
@@ -339,6 +341,7 @@ export default function AIComposer({
   onStop,
   ctrlEnterToSend = false,
   maxInputHeight = MAX_INPUT_HEIGHT,
+  cardBackground,
   voiceMode = false,
   onToggleVoice,
   slashCommands = [],
@@ -979,11 +982,8 @@ export default function AIComposer({
     startBrowserDictation();
   };
 
-  const send = () => {
-    if (busy) {
-      onStop?.();
-      return;
-    }
+  /** Hand the current draft to the host (send, or queue while busy). */
+  const submitDraft = () => {
     if (!canSend) return;
     onSend?.(draft.trim(), {
       attachments: attachments.map((item) => item.path),
@@ -997,6 +997,15 @@ export default function AIComposer({
     setAttachments([]);
     closeMenus();
     inputRef.current?.focus({ preventScroll: true });
+  };
+
+  const send = () => {
+    // The submit button doubles as Stop while the agent is busy.
+    if (busy) {
+      onStop?.();
+      return;
+    }
+    submitDraft();
   };
 
   const completionItems: MentionItem[] =
@@ -1082,7 +1091,10 @@ export default function AIComposer({
         : !event.shiftKey && !withMod;
       if (shouldSend) {
         event.preventDefault();
-        send();
+        // While the agent runs, Enter queues the draft; only the Stop button
+        // interrupts it.
+        if (busy) submitDraft();
+        else send();
       }
     }
   };
@@ -1092,11 +1104,16 @@ export default function AIComposer({
       ref={rootRef}
       className={`aic-root relative w-full select-none text-[12px] ${className}`}
       data-max={maxed ? "" : undefined}
-      style={{
-        color: "var(--aic-ink)",
-        fontFamily: "inherit",
-        fontFeatureSettings: "'cv02', 'cv03', 'cv04', 'cv11'",
-      }}
+      style={
+        {
+          color: "var(--aic-ink)",
+          fontFamily: "inherit",
+          fontFeatureSettings: "'cv02', 'cv03', 'cv04', 'cv11'",
+          ...(cardBackground
+            ? { "--aic-card": cardBackground, ...cardColorVars(cardBackground) }
+            : {}),
+        } as React.CSSProperties
+      }
     >
       <style>{STYLE}</style>
 
@@ -1161,7 +1178,11 @@ export default function AIComposer({
           value={draft}
           disabled={disabled}
           placeholder={
-            listening ? t("promptBar.listening") : placeholder || t("promptBar.placeholder")
+            listening
+              ? t("promptBar.listening")
+              : busy
+                ? t("promptBar.queueHint")
+                : placeholder || t("promptBar.placeholder")
           }
           aria-label="Prompt"
           className="aic-prompt-input"
@@ -1663,6 +1684,21 @@ export default function AIComposer({
               </span>
             </button>
 
+            {busy && canSend && (
+              <button
+                type="button"
+                onClick={submitDraft}
+                className="aic-queue-btn"
+                aria-label={t("promptBar.queueSend")}
+                title={t("promptBar.queueSend")}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2.5 4.5h7M2.5 8h5M2.5 11.5h3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                  <path d="M10 8h4M11.8 5.8 14 8l-2.2 2.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={send}
@@ -1706,6 +1742,75 @@ export default function AIComposer({
 /* ------------------------------------------------------------------ */
 /* Styles                                                              */
 /* ------------------------------------------------------------------ */
+
+/** `#rgb` / `#rrggbb` → channels; null when the string is not a hex color. */
+function parseHexColor(hex: string): [number, number, number] | null {
+  const h = hex.trim().replace(/^#/, "");
+  if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(h)) return null;
+  const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h;
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function channelToLinear(channel: number): number {
+  const s = channel / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+/** WCAG relative luminance (0 = black, 1 = white). */
+function relativeLuminance(rgb: [number, number, number]): number {
+  const [r, g, b] = rgb.map(channelToLinear);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * Ink and surface variables for a custom composer background, so every label,
+ * icon, pill and menu stays readable whatever color the user picked. Without
+ * this, a light card in a dark theme would keep white text on white.
+ */
+function cardColorVars(background: string): Record<string, string> {
+  const rgb = parseHexColor(background);
+  if (!rgb) return {};
+  // 0.179 is where near-black and near-white text have equal contrast, so
+  // every color gets whichever ink is more readable.
+  const light = relativeLuminance(rgb) > 0.179;
+  const ink = light ? "#111111" : "#f5f5f5";
+  const ink2 = light ? "rgba(17,17,17,0.72)" : "rgba(245,245,245,0.72)";
+  const ink3 = light ? "rgba(17,17,17,0.55)" : "rgba(245,245,245,0.55)";
+  const mix = (alpha: number) =>
+    light ? `rgba(0,0,0,${alpha})` : `rgba(255,255,255,${alpha})`;
+  return {
+    "--aic-ink": ink,
+    "--aic-ink-2": ink2,
+    "--aic-ink-3": ink3,
+    "--aic-placeholder": ink3,
+    "--aic-icon": ink,
+    "--aic-chevron": ink3,
+    "--aic-pill": mix(0.05),
+    "--aic-pill-hover": mix(0.1),
+    "--aic-pill-border": mix(0.14),
+    "--aic-pill-hover-border": mix(0.28),
+    "--aic-ghost-hover": mix(0.07),
+    "--aic-ghost-hover-border": mix(0.12),
+    "--aic-popover": light ? "#ffffff" : "#1c1c1c",
+    "--aic-popover-border": mix(0.16),
+    "--aic-menu-hover": mix(0.07),
+    "--aic-row-hover": mix(0.06),
+    "--aic-track": mix(0.08),
+    "--aic-track-border": mix(0.8),
+    "--aic-filter-active": mix(0.12),
+    "--aic-filter-active-border": mix(0.2),
+    "--aic-submit-bg": mix(0.05),
+    "--aic-submit-border": mix(0.11),
+    "--aic-submit-ink": ink3,
+    "--aic-submit-ready-bg": ink,
+    "--aic-submit-ready-ink": background,
+    // "--aic-card-border": mix(0.16),
+  };
+}
 
 const STYLE = `
 .aic-root {
@@ -1995,7 +2100,6 @@ const STYLE = `
 
 .aic-submit-btn.ready {
   background: var(--aic-submit-ready-bg);
-  border-color: var(--aic-submit-ready-bg);
   color: var(--aic-submit-ready-ink);
 }
 
@@ -2004,6 +2108,29 @@ const STYLE = `
 }
 
 .aic-submit-btn[data-pressed] {
+  transform: scale(0.95);
+}
+
+.aic-queue-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: var(--aic-pill);
+  color: var(--aic-ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.aic-queue-btn:hover {
+  background: var(--aic-pill-hover);
+  border-color: var(--aic-pill-hover-border);
+  color: var(--aic-ink);
+}
+
+.aic-queue-btn:active {
   transform: scale(0.95);
 }
 

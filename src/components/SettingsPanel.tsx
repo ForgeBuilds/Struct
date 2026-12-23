@@ -602,6 +602,11 @@ export default function SettingsPanel({
   useEffect(() => {
     setBgHexDraft(settings.customBackground ?? "");
   }, [settings.customBackground]);
+  /** Free-text hex draft for the composer background (committed when valid). */
+  const [composerBgDraft, setComposerBgDraft] = useState("");
+  useEffect(() => {
+    setComposerBgDraft(settings.composerBackground ?? "");
+  }, [settings.composerBackground]);
   const navQueryNormalized = navQuery.trim().toLowerCase();
   const translatedSections = SECTIONS.map((item) => ({
     ...item,
@@ -1703,6 +1708,50 @@ export default function SettingsPanel({
                     unit="px"
                     onChange={(v) => onChange({ composerMaxHeight: v })}
                   />
+                </Row>
+                <Row title={t("settings.composerBg")} description={t("settings.composerBgDesc")}>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <input
+                      type="color"
+                      aria-label={t("settings.composerBg")}
+                      value={
+                        settings.composerBackground && isValidHex(settings.composerBackground)
+                          ? settings.composerBackground
+                          : isValidHex(settings.accent)
+                            ? settings.accent
+                            : "#4c8dff"
+                      }
+                      onChange={(e) => onChange({ composerBackground: e.target.value })}
+                      className="h-7 w-9 cursor-pointer rounded border border-(--border) bg-transparent p-0.5"
+                    />
+                    <input
+                      type="text"
+                      value={composerBgDraft}
+                      onChange={(e) => setComposerBgDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                      }}
+                      onBlur={() => {
+                        const raw = composerBgDraft.trim();
+                        const normalized = raw.startsWith("#") ? raw : `#${raw}`;
+                        if (isValidHex(normalized)) onChange({ composerBackground: normalized });
+                        else setComposerBgDraft(settings.composerBackground ?? "");
+                      }}
+                      placeholder="#000000"
+                      spellCheck={false}
+                      aria-label={t("settings.composerBg")}
+                      className="h-7 w-20 rounded-md bg-(--fill-1) px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-(--border-strong)"
+                    />
+                    {settings.composerBackground && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ composerBackground: null })}
+                        className="rounded-md bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                      >
+                        {t("settings.bgReset")}
+                      </button>
+                    )}
+                  </div>
                 </Row>
                 <Row
                   title="Microphone test"

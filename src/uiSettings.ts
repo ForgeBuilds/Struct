@@ -41,6 +41,8 @@ export interface UiSettings {
   historySidebarWidth: number;
   /** Max height of the composer textarea before it scrolls, in px. */
   composerMaxHeight: number;
+  /** Composer card background (hex) or null for the theme default. */
+  composerBackground: string | null;
   /** Max tool-executing rounds per agent turn (checkpoints extend it). */
   agentMaxToolRounds: number;
   /** Enter sends the message; off = Ctrl/Cmd+Enter sends, Enter makes a newline. */
@@ -144,6 +146,7 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   chatWidth: "default",
   historySidebarWidth: 320,
   composerMaxHeight: 160,
+  composerBackground: null,
   agentMaxToolRounds: 75,
   enterToSend: true,
   defaultEffort: "Medium",
@@ -213,6 +216,12 @@ export async function loadUiSettings(): Promise<UiSettings> {
       merged.composerMaxHeight = DEFAULT_UI_SETTINGS.composerMaxHeight;
     }
     merged.composerMaxHeight = Math.max(96, Math.min(320, Math.round(merged.composerMaxHeight)));
+    if (
+      merged.composerBackground != null &&
+      (typeof merged.composerBackground !== "string" || !isValidHex(merged.composerBackground))
+    ) {
+      merged.composerBackground = null;
+    }
     if (!Number.isFinite(merged.agentMaxToolRounds)) {
       merged.agentMaxToolRounds = DEFAULT_UI_SETTINGS.agentMaxToolRounds;
     }

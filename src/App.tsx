@@ -406,6 +406,14 @@ function pruneTransientPayloads(messages: Message[]): Message[] {
   return changed ? out : messages;
 }
 
+/** A message sent while the agent was busy; delivered when the run ends. */
+interface QueuedMessage {
+  id: string;
+  text: string;
+  context?: string;
+  attachments?: MessageAttachment[];
+}
+
 export default function App() {
   // const [onOpenTerminal, setOpenTerminal] = useState(false);
   // Which tab of the bottom dock is visible (terminal/problems/debug/…).
@@ -495,6 +503,10 @@ export default function App() {
   const [message, setMessage] = useState("");
   const effortTokensRef = useRef(outputTokensForEffort("Medium"));
   const [messages, setMessages] = useState<Message[]>([]);
+  // Messages typed while the agent is busy. They are sent in order once the
+  // current run finishes, so a follow-up never interrupts the work.
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
+  const queuedIdRef = useRef(0);
   // Screenshots are only needed for the most recent rounds. Keeping every
   // historical image in memory was ballooning long computer-use sessions
   // into gigabytes, so prune all but the newest few after each update.
@@ -1816,6 +1828,7 @@ export default function App() {
     // messages or the previous run's tool rows linger in the new chat.
     setActivities([]);
     setMessages([]);
+    setQueuedMessages([]);
     setCtxReported(0);
     setError(null);
     setActiveSessionId(null);
@@ -1832,6 +1845,7 @@ export default function App() {
     questionRef.current?.resolve(null);
     questionRef.current = null;
     setPendingQuestion(null);
+    setQueuedMessages([]);
     const session = sessions.find((s) => s.id === id);
     if (!session) return;
     activeSessionIdRef.current = id;
@@ -2653,7 +2667,22 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
     attachments: MessageAttachment[] = [],
   ) => {
     const trimmed = (overrideText ?? message).trim();
-    if ((!trimmed && attachments.length === 0) || isLoading) return;
+    if (!trimmed && attachments.length === 0) return;
+    if (isLoading) {
+      // The agent is mid-run: queue instead of interrupting it.
+      queuedIdRef.current += 1;
+      setQueuedMessages((prev) => [
+        ...prev,
+        {
+          id: `q${queuedIdRef.current}`,
+          text: trimmed,
+          context: hiddenContext || undefined,
+          attachments: attachments.length ? attachments : undefined,
+        },
+      ]);
+      setMessage("");
+      return;
+    }
 
     // --- Fail-fast validation BEFORE touching the in-flight stream. ---
     const s = getProviderSpec(settings);
@@ -3668,6 +3697,21 @@ MCP call rules:
     }
   };
 
+  // Latest sendMessage for the queue drainer, without re-running the effect
+  // every time the (huge) function identity changes.
+  const sendQueuedMessage = useEffectEvent((item: QueuedMessage) => {
+    void sendMessage(item.text, item.context ?? "", item.attachments ?? []);
+  });
+
+  // Drain the queue one message at a time once the agent is idle again.
+  useEffect(() => {
+    if (isLoading || queuedMessages.length === 0) return;
+    const [next] = queuedMessages;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- hand off to the next run
+    setQueuedMessages((prev) => prev.slice(1));
+    sendQueuedMessage(next);
+  }, [isLoading, queuedMessages]);
+
 
   const handleAnalyzeProject = () => {
     if (!workspaceRoot) {
@@ -4605,6 +4649,34 @@ const handleAnimationComplete = () => {
                     />
                   </div>
                 </div>
+                {queuedMessages.length > 0 && (
+                  <div className="mb-1.5 flex flex-col gap-1 px-1">
+                    {queuedMessages.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-2 rounded-lg border border-(--border) bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+                      >
+                        <span className="shrink-0 rounded bg-(--fill-2) px-1.5 py-0.5 text-[9.5px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                          {t("app.queued")}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate" title={item.text}>
+                          {item.text}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQueuedMessages((prev) => prev.filter((q) => q.id !== item.id))
+                          }
+                          title={t("app.queuedRemove")}
+                          aria-label={t("app.queuedRemove")}
+                          className="shrink-0 rounded p-0.5 text-[var(--text-faint)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <BorderBeam size = "line" className="overflow-visible!">
                       <AIComposer
                   prefill={message}
@@ -4643,6 +4715,7 @@ const handleAnimationComplete = () => {
                   defaultEffort={uiSettings.defaultEffort || "Medium"}
                   ctrlEnterToSend={uiSettings.enterToSend === false}
                   maxInputHeight={uiSettings.composerMaxHeight}
+                  cardBackground={uiSettings.composerBackground}
                   voiceMode={voiceMode}
                   onToggleVoice={() => void toggleVoiceMode()}
                   slashCommands={SLASH_COMMANDS}

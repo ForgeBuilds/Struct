@@ -9,6 +9,10 @@
  *     --recipients scripts/notify/recipients.csv \
  *     --var version=1.19.0 --var fixed=1.20.1
  *
+ * Recipients can also live in scripts/notify/.env (gitignored):
+ *
+ *   RECIPIENTS=you@example.com,teammate@example.com
+ *
  *   SMTP_HOST=smtp.gmail.com SMTP_PORT=465 SMTP_USER=you@example.com \
  *   SMTP_PASS="app password" node scripts/notify/send-email.mjs ... --send
  */
@@ -36,9 +40,14 @@ const option = (name, fallback = undefined) => {
 const flag = (name) => args.includes(`--${name}`);
 
 const templatePath = option("template");
-const recipientsPath = option("recipients");
-if (!templatePath || !recipientsPath) {
-  console.error("Usage: send-email.mjs --template <file> --recipients <csv> [--send] [--dry-run]");
+// Recipients come from --recipients <file>, or from RECIPIENTS in .env
+// (comma-separated) when no file is given.
+const recipientsArg = option("recipients");
+const recipientsEnv = process.env.RECIPIENTS;
+if (!templatePath || (!recipientsArg && !recipientsEnv)) {
+  console.error(
+    "Usage: send-email.mjs --template <file> [--recipients <csv|json>] [--send] [--dry-run]",
+  );
   process.exit(2);
 }
 
@@ -87,9 +96,17 @@ if (isHtml) {
 }
 
 const recipients = (() => {
-  const raw = readFileSync(recipientsPath, "utf8");
+  if (!recipientsArg) {
+    // Inline list from .env: "a@x.com, b@y.com" (names default to the local part).
+    return String(recipientsEnv ?? "")
+      .split(/[,;]/)
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((email) => ({ email, name: email.split("@")[0] }));
+  }
+  const raw = readFileSync(recipientsArg, "utf8");
   // JSON export (Supabase rows) or a plain CSV.
-  if (/\.json$/i.test(recipientsPath)) {
+  if (/\.json$/i.test(recipientsArg)) {
     const parsed = JSON.parse(raw);
     const list = Array.isArray(parsed) ? parsed : [];
     return list.map((entry) =>
@@ -116,7 +133,7 @@ const recipients = (() => {
   .filter((recipient) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient.email));
 
 if (recipients.length === 0) {
-  console.error("No valid recipients found in", recipientsPath);
+  console.error("No valid recipients found in", recipientsArg ?? "RECIPIENTS");
   process.exit(1);
 }
 
