@@ -1,7 +1,7 @@
 {
   "name": "struct",
   "private": true,
-  "version": "1.20.0",
+  "version": "1.21.0",
   "desktopName": "com.lumorixstudios.agenticcoder",
   "description": "Struct - AI coding agent in a single native window(lumorixstudios has been renamed to forgebuilds)",
   "author": "ForgeBuilds<madhusudhant207@gmail.com>",
@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "preview:ui": "vite --open /preview.html",
+    "bench:ui": "vite -c vite.benchmark.config.ts",
     "dev:electron": "node scripts/electron-dev.mjs",
     "check:supabase-env": "node scripts/check-supabase-env.mjs",
     "build": "npm run build:freellmapi && npm run build:freecad && tsc -b && vite build",
