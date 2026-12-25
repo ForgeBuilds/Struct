@@ -124,14 +124,14 @@ export default function ChatHistorySidebar({
 
   const openDocs = async () => {
     try {
-      await openUrl("https://lumorix-studios.github.io/LumorixStudiosHq/Documentation");
+      await openUrl("https://f-ai-labs.github.io/F-AI_HQ/Documentation");
     } catch (error) {
       reportError(error);
     }
   };
   const openPrivacyPolicy = async () => {
     try {
-      await openUrl("https://lumorix-studios.github.io/LumorixStudiosHq/privacypolicyandterms");
+      await openUrl("https://f-ai-labs.github.io/F-AI_HQ/privacypolicyandterms");
     } catch (error) {
       reportError(error);
     }

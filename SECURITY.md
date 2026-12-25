@@ -28,14 +28,14 @@ In scope:
 
 * The Struct application and its source code
 * The `api-keys` Supabase Edge Function
-* The ForgeBuildsHQ website account and authentication flows
+* The F-AI website account and authentication flows
 * The Supabase database schema, RLS policies, and access control
 
 Out of scope:
 
 * Vulnerabilities in third-party AI providers or their APIs
 * Vulnerabilities in third-party dependencies with no demonstrated impact in
-  Lumorix code
+  F-AI code
 * Findings that require physical access to an already-compromised device
 * Denial-of-service testing without prior written permission
 * Social engineering or phishing attempts against users

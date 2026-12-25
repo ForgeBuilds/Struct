@@ -48,13 +48,13 @@ export default function InfoPanel({ isOpen, onClose }: InfoPanelProps) {
                 }
                 onClick={async () => {
                   try {
-                    await openUrl("https://github.com/Lumorix-studios/Struct.git");
+                    await openUrl("https://github.com/f-ai-labs/Struct.git");
                   } catch (error) {
                     reportError(error);
                   }
                 }}
                 label={t("info.viewOnGitHub")}
-                sublabel="Lumorix-studios/Struct"
+                sublabel="f-ai-labs/Struct"
               />
             </Section>
 
