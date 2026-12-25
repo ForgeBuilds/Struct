@@ -625,6 +625,7 @@ function ollBin() {
 /* Auto-install the Ollama runtime binary into the app's user data dir when
  * the user has never had Ollama on their machine. Local models then work out
  * of the box without a manual install step. */
+//url might have changed so make sure
 async function installOllama(onProgress) {
   const urls = {
     linux: 'https://github.com/ollama/ollama/releases/latest/download/ollama-linux-amd64',
@@ -1093,7 +1094,7 @@ function cancelHttpFetch(a) {
 }
 
 
-/* --- Direct mail (IMAP + SMTP over TLS, no OAuth / Cloud Console) --- */
+/* Direct mail (IMAP + SMTP over TLS, no OAuth / Cloud Console) --- */
 // Gmail via an App Password (Google account → 2-Step Verification → App
 // passwords). SMTP (smtp.gmail.com:465, implicit TLS) sends; IMAP
 // (imap.gmail.com:993, implicit TLS) searches + reads. Node builtins only —

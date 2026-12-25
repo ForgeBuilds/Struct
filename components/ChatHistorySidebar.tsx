@@ -10,6 +10,7 @@ import { useErrorHandler } from "../src/errorContext";
 import { useTranslation } from "../src/i18n";
 import appIcon from "../src/assets/images/icon.png";
 import { LuLibraryBig } from "react-icons/lu";
+import PROM from "../src/components/promot";
 interface Props {
   isOpen: boolean;
   onToggleHistory?: () => void;
@@ -25,6 +26,9 @@ interface Props {
   /* App-level controls relocated from the removed top menu. */
   onOpenInfoPanel?: () => void;
   onOpenTab2?: () => void;
+  onPROMOpen?: () => void;
+  isPROMOpen?: boolean;
+  onPROMClose?: () => void;
   onOpenAiSettings?: () => void;
   onOpenSettings?: () => void;
   /** Opens Settings directly on the Plugins section. */
@@ -88,6 +92,9 @@ export default function ChatHistorySidebar({
   // signedIn = false,
   onOpenInfoPanel,
   onOpenTab2,
+  onPROMOpen,
+  isPROMOpen = false,
+  onPROMClose,
   onOpenAiSettings,
   onOpenSettings,
   onOpenPlugins,
@@ -193,6 +200,7 @@ export default function ChatHistorySidebar({
         { label: t("app.aboutContact"), action: () => onOpenInfoPanel?.() },
         { label: t("app.privacyPolicy"), action: openPrivacyPolicy },
         { label: t("app.rateApp"), action: () => onOpenTab2?.() },
+        ...(onPROMOpen ? [{ label: "Struct Mobile", action: onPROMOpen }] : []),
         ...(onCheckForUpdates
           ? [{ label: t("app.checkForUpdates"), action: onCheckForUpdates }]
           : []),
@@ -322,6 +330,9 @@ export default function ChatHistorySidebar({
               <IoClose size={13} />
             </button> */}
           </div>
+            <div className="mb-3 px-2">
+              <PROM isOpen={isPROMOpen} onClose={() => onPROMClose?.()} />
+            </div>
             <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
               <span>Projects</span>
               <button type="button" onClick={onOpenWorkspace} title="Open project" aria-label="Open project" className={ICON_BUTTON}>

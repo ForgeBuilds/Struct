@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "preview:ui": "vite --open /preview.html",
+    "preview:component": "node scripts/preview-component.mjs",
     "bench:ui": "vite -c vite.benchmark.config.ts",
     "dev:electron": "node scripts/electron-dev.mjs",
     "check:supabase-env": "node scripts/check-supabase-env.mjs",
