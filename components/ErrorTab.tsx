@@ -58,7 +58,7 @@ export default function ErrorTab({ isOpen, onClose, message }: ErrorTabProps) {
           <button
             onClick={async () => {
               try {
-                await openUrl("https://github.com/Lumorix-studios/Struct/issues");
+                await openUrl("https://github.com/f-ai-labs/Struct/issues");
               } catch (error) {
                 console.error(error);
               }

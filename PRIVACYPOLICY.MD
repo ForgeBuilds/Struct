@@ -11,7 +11,7 @@ Struct is an **early-stage development project**. Features, functionality, and b
 ## No Payment Information
 
 Struct is **free**. There is no subscription, no paid plan, and no
-checkout. Lumorix Studios does not process, collect, or store any payment or
+checkout. F-AI does not process, collect, or store any payment or
 card information. No feature of the application is gated behind a paid tier.
 
 ## Data Collection
@@ -67,7 +67,7 @@ Struct can connect to external services on your behalf. These connections are **
 
 ### AI provider visibility
 
-If you ask the AI to read, modify, or look up information — a file, a web page, an email, or a calendar event — the relevant contents are sent directly to the AI provider endpoint you configured so the model can work with them. This can happen with or without a Lumorix Studios account, depending on which provider you have set up. How those providers handle that data is governed by their own privacy policies and terms.
+If you ask the AI to read, modify, or look up information — a file, a web page, an email, or a calendar event — the relevant contents are sent directly to the AI provider endpoint you configured so the model can work with them. This can happen with or without a F-AI account, depending on which provider you have set up. How those providers handle that data is governed by their own privacy policies and terms.
 
 ## No Warranty
 
@@ -104,7 +104,7 @@ Struct is distributed under the **Struct Source-Available License 1.0**.
 
 The license grants permission to use, modify, and share the software for
 personal and other non-commercial purposes. Commercial redistribution requires
-prior written permission from Lumorix Studios.
+prior written permission from F-AI.
 
 The software is provided **without warranty** as described in the license.
 

@@ -80,7 +80,7 @@ export default function Tab2({ isOpen, onClose }: Tab2Props) {
 
         {/* Footer */}
         <div className="flex items-center justify-between px-5 py-3">
-          <span className="text-[10.5px] text-[var(--text-muted)]">© 2026 ForgeBuilds</span>
+          <span className="text-[10.5px] text-[var(--text-muted)]">© 2026 F-AI</span>
           <button
             onClick={handleClose}
             className="rounded-md bg-(--accent) px-3.5 py-1.5 text-[12px] font-semibold text-(--on-accent) transition hover:opacity-90"
