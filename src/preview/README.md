@@ -16,6 +16,16 @@ Then pick a component from the list, or deep-link to one:
 http://localhost:5173/preview.html?c=QNA
 ```
 
+To scaffold and open a component preview directly:
+
+```bash
+npm run preview:component -- src/components/Thing.tsx
+```
+
+This creates `Thing.preview.tsx` beside the component only when one does not
+already exist. Existing preview files are left untouched. Pass `--no-open` to
+start the preview server without opening a browser.
+
 ## Add a preview
 
 Create a `*.preview.tsx` file next to the component and export a default

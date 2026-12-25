@@ -16,7 +16,7 @@ interface PreviewShellProps {
  * Minimal harness for rendering one component at a time.
  *
  * Pick a preview from the sidebar, or deep-link straight to it:
- *   http://localhost:5173/preview.html?c=QNA
+ *   http://localhost:5174/preview.html?c=QNA
  */
 export default function PreviewShell({ previews }: PreviewShellProps) {
   const [selected, setSelected] = useState<string | null>(
@@ -59,7 +59,7 @@ export default function PreviewShell({ previews }: PreviewShellProps) {
 
   return (
     <div className="min-h-screen bg-[var(--bg-base)] p-8 text-[var(--text-primary)]">
-      <h1 className="m-0 text-[16px] font-semibold">Component previews</h1>
+      <h1 className="m-0 text-[16px] font-semibold">Test ui components here</h1>
       <p className="mt-1 text-[12px] text-[var(--text-muted)]">
         Every <code className="font-mono">*.preview.tsx</code> file under{" "}
         <code className="font-mono">src/</code> or{" "}
