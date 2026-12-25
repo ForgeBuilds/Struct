@@ -157,7 +157,6 @@ import { providerFetch as platformFetch } from "./providerConnection";
 // import { IoStop } from "react-icons/io5";
 const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
 import { invoke, listen, isNativeRuntime, saveDialog, openDialog } from "./native";
-
 type JsonDict = Record<string, unknown>;
 
 /** An open file in the chat's built-in viewer (the whole editor lives here now). */
@@ -426,6 +425,9 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   /** Context-window visualizer popover (click the Context pill to open). */
   const [ctxPanelOpen, setCtxPanelOpen] = useState(false);
+  // Show the mobile promo on every app launch; dismissal only hides it until
+  // this App instance is closed.
+  const [PROMOpen, setPROMOpen] = useState(true);
   const [Tab2Open, setTab2Open] = useState(() => {
     // Nudge the rating dialog once a month.
     const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
@@ -878,6 +880,7 @@ export default function App() {
         /* synthetic pointer: bubbling still tracks */
       }
     };
+    //drag function for the chatbox inside the media editor
   const moveReplyDrag = (e: React.PointerEvent) => {
     const d = replyDragRef.current;
     const host = replyHostRef.current;
@@ -3876,6 +3879,9 @@ const handleAnimationComplete = () => {
               setInfoPanelOpen(true);
             }}
             onOpenTab2={() => setTab2Open(true)}
+            onPROMOpen={() => setPROMOpen(true)}
+            isPROMOpen={PROMOpen}
+            onPROMClose={() => setPROMOpen(false)}
             onOpenAiSettings={() => {
               setInfoPanelOpen(false);
               setPrivacyPolicyOpen(false);
