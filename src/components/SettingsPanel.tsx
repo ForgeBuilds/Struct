@@ -243,6 +243,8 @@ interface SettingsPanelProps {
   accountLoading?: boolean;
   /** Re-read the account/profile after edits in the Account tab. */
   onAccountRefresh?: () => void;
+  /** Jump to the Teams main view (from the Account tab's Teams card). */
+  onOpenTeams?: () => void;
   /** Open workspace folder — used to discover a project-scoped `.mcp.json`. */
   workspaceRoot?: string | null;
   
@@ -591,6 +593,7 @@ export default function SettingsPanel({
   accountProfile = null,
   accountLoading = false,
   onAccountRefresh,
+  onOpenTeams,
   workspaceRoot = null,
 }: SettingsPanelProps) {
   const [section, setSection] = useState<SectionId>("Theme");
@@ -1812,6 +1815,7 @@ export default function SettingsPanel({
                 profile={accountProfile}
                 authLoading={accountLoading}
                 onAccountRefresh={refreshAccount}
+                onOpenTeams={onOpenTeams}
               />
             )}
             {section === "ai" &&

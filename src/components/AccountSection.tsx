@@ -25,6 +25,7 @@ import {
 } from "react-icons/io5";
 import LoginModal from "./LoginModal";
 import AccountActivityGraph from "./AccountActivityGraph";
+import { TeamsProfileCard } from "../teamTabs/userprofile";
 import { openExternalUrl } from "../lib/external";
 
 interface AccountSectionProps {
@@ -35,6 +36,8 @@ interface AccountSectionProps {
   onAccountRefresh: () => void;
   /** Jump to another Settings category (provider keys, local data…). */
   onNavigate?: (section: "ai" | "data") => void;
+  /** Jump to the Teams view (main window). */
+  onOpenTeams?: () => void;
 }
 
 const CARD = "overflow-hidden rounded-lg bg-(--fill-0)";
@@ -181,6 +184,7 @@ const AccountSection = memo(function AccountSection({
   authLoading = false,
   onAccountRefresh,
   onNavigate,
+  onOpenTeams,
 }: AccountSectionProps) {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -442,6 +446,16 @@ const AccountSection = memo(function AccountSection({
       <p className = "py-1"></p>
       <div className={`${CARD} px-3 py-3`}>
         <AccountActivityGraph userId={account.id} />
+      </div>
+
+      <div className="mt-3">
+        <TeamsProfileCard
+          userId={account.id}
+          name={draft.name || account.name || "Your account"}
+          email={account.email}
+          avatarUrl={draft.avatarUrl}
+          onOpenTeams={onOpenTeams}
+        />
       </div>
 
       {/* <GroupTitle>Profile</GroupTitle> */}

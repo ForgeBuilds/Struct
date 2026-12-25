@@ -62,6 +62,7 @@ import AIComposer from "./components/ui/ai-prompt-composer";
 import BrowserPreview from "./components/BrowserPreview";
 import MediaEditor from "./components/MediaEditor";
 import AgentRelay from "./components/AgentRelay";
+import CollaborativeTab from "./teamTabs/collaborativetab";
 import {BorderBeam} from "border-beam";
 import {
   getMediaEditorApi,
@@ -701,7 +702,7 @@ export default function App() {
   };
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
   const [activeEditorPath, setActiveEditorPath] = useState<string | null>(null);
-  const [mainView, setMainView] = useState<"chat" | "browser" | "media" | "swarm">("chat");
+  const [mainView, setMainView] = useState<"chat" | "browser" | "media" | "swarm" | "teams">("chat");
   const swarmRunning = swarmAgents.filter((agent) => agent.status === "running").length;
   const selectedSwarmAgent =
     swarmAgents.find((agent) => agent.id === swarmSelected) ?? null;
@@ -3851,6 +3852,10 @@ const handleAnimationComplete = () => {
           accountProfile={accountProfile}
           accountLoading={accountLoading}
           onAccountRefresh={() => void refreshAccount()}
+          onOpenTeams={() => {
+            setSettingsOpen(false);
+            setMainView("teams");
+          }}
           workspaceRoot={workspaceRoot}
         />
         )}
@@ -3873,6 +3878,8 @@ const handleAnimationComplete = () => {
             pinnedPaths={pinnedPaths}
             onPinFile={togglePinFile}
             onAnalyzeProject={handleAnalyzeProject}
+            onOpenTeams={() => setMainView("teams")}
+            teamsActive={mainView === "teams"}
             onSaveSession={() => void handleSaveSession()}
             onOpenInfoPanel={() => {
               setSettingsOpen(false);
@@ -3970,7 +3977,9 @@ const handleAnimationComplete = () => {
                       ? "Browser"
                       : mainView === "swarm"
                         ? "Swarm"
-                        : "Editor"}
+                        : mainView === "teams"
+                          ? "Teams"
+                          : "Editor"}
                   <span aria-hidden className="text-[8px] opacity-60">▼</span>
                 </button>
                 {viewMenuOpen &&
@@ -3986,7 +3995,7 @@ const handleAnimationComplete = () => {
                       >
                         {(
                           [
-                            ["chat", "Chat"],
+                            ["chat", "Agent"],
                             ["browser", browserTabs.length ? `Browser · ${browserTabs.length}` : "Browser"],
                             ["media", "Editor"],
                             ["swarm", swarmAgents.length ? `Swarm · ${swarmAgents.length}` : "Swarm"],
@@ -4020,7 +4029,7 @@ const handleAnimationComplete = () => {
                 className="flex shrink-0 items-center gap-1 rounded bg-(--fill-1) px-2 py-1 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)]"
               >
                 <IoDesktopOutline size={12} />
-                Desktop
+                VNC
               </button>
               {activeEditorPath && (
                 <div className="flex items-center gap-1 rounded border border-(--border) bg-(--fill-1) px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
@@ -4044,14 +4053,14 @@ const handleAnimationComplete = () => {
                   dropdown inside the top-menu provider pill) and ticks up live
                   while a reply streams. Can be hidden in Settings → Chat. */}
               {uiSettings.showContextBadge !== false && (
-              <div className="ml-auto flex shrink-0 items-center pl-4">
+              <div className="ml-auto flex shrink-0 items-center pl-4 bg-(--fill-2) rounded-lg px-2 hover:bg-(--fill-3)">
                 <button
                   type="button"
                   onClick={() => setCtxPanelOpen((v) => !v)}
                   aria-expanded={ctxPanelOpen}
                   aria-label="Show context window breakdown"
                   title="Context window usage — click for the full breakdown"
-                  className="flex items-center gap-2 rounded-md px-1.5 py-0.5 transition-colors hover:bg-(--fill-1) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--accent)"
+                  className="flex items-center gap-2 rounded-md px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--accent)"
                 >
                   <span className="text-[10.5px] font-medium text-[var(--text-muted)]">Context</span>
                   <span
@@ -4230,6 +4239,11 @@ const handleAnimationComplete = () => {
                     ))}
                   </div>
                 </div>
+              </div>
+            )}
+            {mainView === "teams" && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <CollaborativeTab settings={settings} />
               </div>
             )}
             {mainView === "chat" && (
@@ -4499,8 +4513,9 @@ const handleAnimationComplete = () => {
             )}
             {/* Single shared composer: docks under Chat and Media (the
                 Media editor shows it as its prompt dock, with a
-                media-aware placeholder). Hidden only in Browser view. */}
-            {mainView !== "browser" && (
+                media-aware placeholder). Hidden in Browser and Teams views
+                (Teams has its own thread composer). */}
+            {mainView !== "browser" && mainView !== "teams" && (
             <div className="relative z-20 shrink-0 px-5 pb-3 pt-2">
               <div ref={replyHostRef} className="chat-column relative mx-auto w-full max-w-3xl">
                       {/* Agent reply peek while in the Media editor: latest

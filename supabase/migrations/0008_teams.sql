@@ -1,0 +1,285 @@
+-- Author: F-AI
+-- Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Struct — Supabase schema 0008_teams
+-- Collaborative Teams: groups (with a configured agent persona), members,
+-- friendships, chat threads inside a team, thread messages (replies via
+-- parent_id, agent-targeted via target_agent, forks via forked_from) and
+-- message reactions (likes). Run in the Supabase dashboard SQL editor or
+-- via `supabase db push`, after 0007.
+-- ═══════════════════════════════════════════════════════════════════════════
+
+-- ── teams ─────────────────────────────────────────────────────────────────
+create table if not exists public.teams (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  description text not null default '',
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  agent_name text not null default 'Struct Agent',
+  agent_instructions text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.team_members (
+  team_id uuid not null references public.teams (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  role text not null default 'member' check (role in ('owner', 'member')),
+  joined_at timestamptz not null default now(),
+  primary key (team_id, user_id)
+);
+
+create index if not exists team_members_user_idx
+  on public.team_members (user_id);
+
+-- ── Membership helper (security definer avoids RLS recursion between
+--    teams / team_members policies) ──────────────────────────────────────
+create or replace function public.is_team_member(p_team_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = ''
+stable
+as $$
+  select exists (
+    select 1 from public.team_members
+    where team_id = p_team_id and user_id = auth.uid()
+  );
+$$;
+
+
+-- The owner is always a member; keep the row in sync on insert.
+create or replace function public.add_team_owner()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.team_members (team_id, user_id, role)
+  values (new.id, new.owner_id, 'owner')
+  on conflict (team_id, user_id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists teams_add_owner on public.teams;
+create trigger teams_add_owner
+  after insert on public.teams
+  for each row execute function public.add_team_owner();
+
+drop trigger if exists teams_touch_updated_at on public.teams;
+create trigger teams_touch_updated_at
+  before update on public.teams
+  for each row execute function public.touch_updated_at();
+
+-- ── friendships ───────────────────────────────────────────────────────────
+create table if not exists public.friendships (
+  id uuid primary key default gen_random_uuid(),
+  requester_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  addressee_id uuid not null references auth.users (id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (requester_id <> addressee_id),
+  unique (requester_id, addressee_id)
+);
+
+create index if not exists friendships_addressee_idx
+  on public.friendships (addressee_id, status);
+
+drop trigger if exists friendships_touch_updated_at on public.friendships;
+create trigger friendships_touch_updated_at
+  before update on public.friendships
+  for each row execute function public.touch_updated_at();
+
+-- ── chat threads + messages ───────────────────────────────────────────────
+create table if not exists public.chat_threads (
+  id uuid primary key default gen_random_uuid(),
+  team_id uuid not null references public.teams (id) on delete cascade,
+  title text not null default 'Untitled thread',
+  created_by uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  forked_from uuid references public.chat_threads (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists chat_threads_team_idx
+  on public.chat_threads (team_id, updated_at desc);
+
+drop trigger if exists chat_threads_touch_updated_at on public.chat_threads;
+create trigger chat_threads_touch_updated_at
+  before update on public.chat_threads
+  for each row execute function public.touch_updated_at();
+
+create table if not exists public.thread_messages (
+  id uuid primary key default gen_random_uuid(),
+  thread_id uuid not null references public.chat_threads (id) on delete cascade,
+  team_id uuid not null references public.teams (id) on delete cascade,
+  -- null author_id = posted by the team's agent (generated by a member's
+  -- local client and inserted on its behalf).
+  author_id uuid references auth.users (id) on delete set null,
+  author_kind text not null default 'user' check (author_kind in ('user', 'agent')),
+  author_name text not null default '',
+  content text not null,
+  parent_id uuid references public.thread_messages (id) on delete cascade,
+  target_agent boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists thread_messages_thread_idx
+  on public.thread_messages (thread_id, created_at asc);
+
+create table if not exists public.thread_reactions (
+  message_id uuid not null references public.thread_messages (id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  kind text not null default 'like' check (kind in ('like')),
+  created_at timestamptz not null default now(),
+  primary key (message_id, user_id, kind)
+);
+
+-- ── Row Level Security ────────────────────────────────────────────────────
+alter table public.teams enable row level security;
+alter table public.team_members enable row level security;
+alter table public.friendships enable row level security;
+alter table public.chat_threads enable row level security;
+alter table public.thread_messages enable row level security;
+alter table public.thread_reactions enable row level security;
+
+-- profiles: signed-in users may look each other up (friend search / member
+-- lists). Narrow columns are all the app reads anyway.
+drop policy if exists "profiles_select_authenticated" on public.profiles;
+create policy "profiles_select_authenticated" on public.profiles
+  for select to authenticated using (true);
+
+-- teams: the owner can always see their own team (needed for INSERT ...
+-- RETURNING, which checks the SELECT policy before the after-insert trigger
+-- has added the owner to team_members); members see their teams too.
+drop policy if exists "teams_select_member" on public.teams;
+create policy "teams_select_member" on public.teams
+  for select using (auth.uid() = owner_id or public.is_team_member(id));
+
+drop policy if exists "teams_insert_own" on public.teams;
+create policy "teams_insert_own" on public.teams
+  for insert with check (auth.uid() = owner_id);
+
+drop policy if exists "teams_update_owner" on public.teams;
+create policy "teams_update_owner" on public.teams
+  for update using (auth.uid() = owner_id) with check (auth.uid() = owner_id);
+
+drop policy if exists "teams_delete_owner" on public.teams;
+create policy "teams_delete_owner" on public.teams
+  for delete using (auth.uid() = owner_id);
+
+-- team_members: members can see the roster; the owner or the user
+-- themselves (accepting an invite / leaving) can add rows.
+drop policy if exists "team_members_select_member" on public.team_members;
+create policy "team_members_select_member" on public.team_members
+  for select using (public.is_team_member(team_id));
+
+drop policy if exists "team_members_insert" on public.team_members;
+create policy "team_members_insert" on public.team_members
+  for insert with check (
+    auth.uid() = user_id
+    or exists (select 1 from public.teams t where t.id = team_id and t.owner_id = auth.uid())
+  );
+
+drop policy if exists "team_members_delete" on public.team_members;
+create policy "team_members_delete" on public.team_members
+  for delete using (
+    auth.uid() = user_id
+    or exists (select 1 from public.teams t where t.id = team_id and t.owner_id = auth.uid())
+  );
+
+-- friendships: either party reads; requester inserts; addressee accepts /
+-- declines; requester can withdraw a pending request.
+drop policy if exists "friendships_select_party" on public.friendships;
+create policy "friendships_select_party" on public.friendships
+  for select using (auth.uid() = requester_id or auth.uid() = addressee_id);
+
+drop policy if exists "friendships_insert_requester" on public.friendships;
+create policy "friendships_insert_requester" on public.friendships
+  for insert with check (auth.uid() = requester_id);
+
+drop policy if exists "friendships_update_party" on public.friendships;
+create policy "friendships_update_party" on public.friendships
+  for update using (auth.uid() = requester_id or auth.uid() = addressee_id)
+  with check (auth.uid() = requester_id or auth.uid() = addressee_id);
+
+drop policy if exists "friendships_delete_requester" on public.friendships;
+create policy "friendships_delete_requester" on public.friendships
+  for delete using (auth.uid() = requester_id);
+
+-- chat_threads
+drop policy if exists "chat_threads_select_member" on public.chat_threads;
+create policy "chat_threads_select_member" on public.chat_threads
+  for select using (public.is_team_member(team_id));
+
+drop policy if exists "chat_threads_insert_member" on public.chat_threads;
+create policy "chat_threads_insert_member" on public.chat_threads
+  for insert with check (public.is_team_member(team_id) and auth.uid() = created_by);
+
+drop policy if exists "chat_threads_update_member" on public.chat_threads;
+create policy "chat_threads_update_member" on public.chat_threads
+  for update using (public.is_team_member(team_id))
+  with check (public.is_team_member(team_id));
+
+drop policy if exists "chat_threads_delete_creator" on public.chat_threads;
+create policy "chat_threads_delete_creator" on public.chat_threads
+  for delete using (auth.uid() = created_by);
+
+-- thread_messages
+drop policy if exists "thread_messages_select_member" on public.thread_messages;
+create policy "thread_messages_select_member" on public.thread_messages
+  for select using (public.is_team_member(team_id));
+
+drop policy if exists "thread_messages_insert_member" on public.thread_messages;
+create policy "thread_messages_insert_member" on public.thread_messages
+  for insert with check (
+    public.is_team_member(team_id)
+    and (author_id is null or auth.uid() = author_id)
+  );
+
+drop policy if exists "thread_messages_delete_author" on public.thread_messages;
+create policy "thread_messages_delete_author" on public.thread_messages
+  for delete using (auth.uid() = author_id);
+
+-- thread_reactions: visible to team members of the message's team; you can
+-- only add/remove your own.
+drop policy if exists "thread_reactions_select_member" on public.thread_reactions;
+create policy "thread_reactions_select_member" on public.thread_reactions
+  for select using (
+    exists (
+      select 1 from public.thread_messages m
+      where m.id = message_id and public.is_team_member(m.team_id)
+    )
+  );
+
+drop policy if exists "thread_reactions_insert_own" on public.thread_reactions;
+create policy "thread_reactions_insert_own" on public.thread_reactions
+  for insert with check (auth.uid() = user_id);
+
+drop policy if exists "thread_reactions_delete_own" on public.thread_reactions;
+create policy "thread_reactions_delete_own" on public.thread_reactions
+  for delete using (auth.uid() = user_id);
+
+-- ── Grants (PostgREST checks these before RLS) ────────────────────────────
+grant select, insert, update, delete on table public.teams to authenticated;
+grant select, insert, delete on table public.team_members to authenticated;
+grant select, insert, update, delete on table public.friendships to authenticated;
+grant select, insert, update, delete on table public.chat_threads to authenticated;
+grant select, insert, delete on table public.thread_messages to authenticated;
+grant select, insert, delete on table public.thread_reactions to authenticated;
+
+-- ── Realtime: thread messages + reactions stream into open threads ───────
+do $$
+begin
+  alter publication supabase_realtime add table public.thread_messages;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.thread_reactions;
+exception when duplicate_object then null;
+end $$;

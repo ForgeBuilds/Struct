@@ -48,23 +48,38 @@ export async function getChatActivity(
   const cutoff = new Date();
   cutoff.setHours(0, 0, 0, 0);
   cutoff.setDate(cutoff.getDate() - weeks * 7);
+  const cutoffIso = cutoff.toISOString();
 
-  const { data, error } = await sb
-    .from("chats")
-    .select("created_at")
-    .eq("user_id", userId)
-    .gte("created_at", cutoff.toISOString())
-    // Newest first: if the within-window count ever exceeds the limit,
-    // the dropped rows are the oldest, never today's.
-    .order("created_at", { ascending: false })
-    .limit(5000);
-
-  if (error) {
-    return { ...EMPTY_SUMMARY, error: error.message };
+  // Activity for other accounts comes through a narrow security-definer RPC
+  // that only returns chat timestamps (never titles/messages). If the RPC
+  // isn't installed yet, fall back to the owner-only direct query so your own
+  // heatmap keeps working.
+  let rows: Array<{ created_at: string | null }>;
+  const rpc = await sb.rpc("get_chat_activity", {
+    p_user_id: userId,
+    p_since: cutoffIso,
+    p_limit: 5000,
+  });
+  if (!rpc.error) {
+    rows = (rpc.data ?? []) as Array<{ created_at: string | null }>;
+  } else {
+    const { data, error } = await sb
+      .from("chats")
+      .select("created_at")
+      .eq("user_id", userId)
+      .gte("created_at", cutoffIso)
+      // Newest first: if the within-window count ever exceeds the limit,
+      // the dropped rows are the oldest, never today's.
+      .order("created_at", { ascending: false })
+      .limit(5000);
+    if (error) {
+      return { ...EMPTY_SUMMARY, error: error.message };
+    }
+    rows = data ?? [];
   }
 
   const byDay = new Map<string, number>();
-  for (const row of data ?? []) {
+  for (const row of rows) {
     const created = row.created_at ? new Date(row.created_at) : null;
     if (!created || Number.isNaN(created.getTime())) continue;
     const key = dateKey(created);

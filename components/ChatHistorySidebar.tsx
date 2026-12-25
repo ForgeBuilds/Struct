@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSession } from "../src/types";
 import { providerById } from "../src/providers";
-import { IoAdd, IoFolderOpenOutline, IoFolderOutline, IoPersonCircleOutline, IoSearch, IoSettingsOutline, IoTrashOutline} from "react-icons/io5";
+import { IoAdd, IoFolderOpenOutline, IoFolderOutline, IoPeopleOutline, IoPersonCircleOutline, IoSearch, IoSettingsOutline, IoTrashOutline} from "react-icons/io5";
 import { openExternalUrl as openUrl } from "../src/lib/external";
 import { useErrorHandler } from "../src/errorContext";
 import { useTranslation } from "../src/i18n";
@@ -40,6 +40,10 @@ interface Props {
   onOpenAccount?: () => void;
   /** Opens the command palette (was the top bar's Search pill). */
   onOpenCommandPalette?: () => void;
+  /** Switches the main window to the Teams view. */
+  onOpenTeams?: () => void;
+  /** Highlights the Teams rail button while the Teams view is showing. */
+  teamsActive?: boolean;
   onCheckForUpdates?: () => void;
   onAnalyzeProject?: () => void;
   onSaveSession?: () => void;
@@ -103,6 +107,8 @@ export default function ChatHistorySidebar({
   onOpenWorkspace,
   onSelectProject,
   onOpenAccount,
+  onOpenTeams,
+  teamsActive = false,
   //onOpenCommandPalette,
   onCheckForUpdates,
   onAnalyzeProject,
@@ -235,6 +241,7 @@ export default function ChatHistorySidebar({
         </button>
       <button type="button" onClick={onOpenWorkspace} className={railButton} title="Open folder" aria-label="Open folder"><IoFolderOpenOutline size={21}/></button>
       <button type="button" onClick={onOpenPlugins} className={railButton} title="Plugins" aria-label="Plugins"><LuLibraryBig size={22}/></button>
+      <button type="button" onClick={onOpenTeams} className={`${railButton} ${teamsActive ? "bg-(--fill-2) text-[var(--text-primary)]" : ""}`} title="Teams" aria-label="Teams" aria-current={teamsActive ? "page" : undefined}><IoPeopleOutline size={22}/></button>
       <div className="mt-auto flex flex-col gap-2">
         <button type="button" onClick={onOpenSettings} className={railButton} title="Settings" aria-label="Settings"><IoSettingsOutline size={25}/></button>
         <button type="button" onClick={onOpenAccount} className={railButton} title="Account" aria-label="Account"><IoPersonCircleOutline size={25}/></button>

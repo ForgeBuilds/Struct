@@ -143,28 +143,30 @@ export default function AccountActivityGraph({ userId }: { userId: string | null
         )}
       </div>
 
-      <div className="mt-2 flex items-center justify-between gap-3">
-        <span className="truncate text-[10px] text-[var(--text-faint)]">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <span className="min-w-0 truncate text-[10px] text-[var(--text-faint)]">
           {failed
             ? "Couldn’t load chats from Supabase."
             : loading
-              ? 
-               <Oval
-                height={16}
-                width={16}
-                color="#4fa94d"
-                wrapperStyle={{}}
-                wrapperClass=""
-                visible={true}
-                ariaLabel='oval-loading'
-                secondaryColor="#121312"
-                strokeWidth={2}
-                strokeWidthSecondary={2}
-                  /> 
+              ? (
+                <Oval
+                  height={16}
+                  width={16}
+                  color="#4fa94d"
+                  wrapperStyle={{}}
+                  wrapperClass=""
+                  visible={true}
+                  ariaLabel="oval-loading"
+                  secondaryColor="#121312"
+                  strokeWidth={2}
+                  strokeWidthSecondary={2}
+                />
+              )
               : hasChats
                 ? `${summary?.totalChats ?? 0} chat${summary?.totalChats === 1 ? "" : "s"} · last ${WEEKS} weeks · peak ${maxDaily}/day`
                 : "No Activity yet"}
-                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9px] uppercase tracking-wide text-[var(--text-faint)] mx-78">
+        </span>
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-[9px] uppercase tracking-wide text-[var(--text-faint)]">
           Less
           {LEVEL_COLORS.map((color) => (
             <span
@@ -175,8 +177,6 @@ export default function AccountActivityGraph({ userId }: { userId: string | null
           ))}
           More
         </span>
-        </span>
-        
       </div>
     </div>
   );
