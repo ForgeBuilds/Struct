@@ -1,6 +1,6 @@
 /*
  * Author: madhusudhan
- * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
  */
 //author of this entire codebase is Madhusudhan thapa (madhusudhant207@gmail.com) and coding agents
 // See LICENSE file in the project root for full license information.

@@ -1,6 +1,6 @@
 /*
  * Author: madhusudhan
- * Check the LICENSE in the GitHub repo (https://github.com/ForgeBuilds/Struct) for more information on permissions to use this code.
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
  */
 
 import { memo, useState, type FormEvent, type ReactNode } from "react";
@@ -568,7 +568,7 @@ const AccountSection = memo(function AccountSection({
         >
           <button
             type="button"
-            onClick={() => void openExternalUrl("https://forgebuilds.github.io/ForgeHQ/account")}
+            onClick={() => void openExternalUrl("https://f-ai-labs.github.io/F-AI_HQ/")}
             className={QUIET_BUTTON}
           >
             <IoOpenOutline size={13} />

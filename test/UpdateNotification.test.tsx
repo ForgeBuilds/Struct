@@ -8,7 +8,7 @@ const result: UpdateCheckResult = {
   release: {
     tag_name: "v1.19.0",
     published_at: "2026-12-20T00:00:00Z",
-    html_url: "https://github.com/Lumorix-studios/Struct/releases",
+    html_url: "https://github.com/f-ai-labs/Struct/releases",
     assets: [
       {
         name: "Struct.deb",

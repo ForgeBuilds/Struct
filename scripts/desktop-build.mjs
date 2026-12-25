@@ -1,5 +1,5 @@
 /*
- * Author: Lumorix Studios
+ * Author: F-AI
  * Check the LICENSE in the GitHub repo for more information on permissions to use this code.
  */
 

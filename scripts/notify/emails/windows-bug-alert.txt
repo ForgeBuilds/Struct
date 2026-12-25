@@ -11,13 +11,13 @@ None of this is on you, and I'm fixing it. Until the update lands:
 - Deleting a model: stop it first (or close Struct), then try again.
 - Voice: a hosted provider still works, or just type.
 
-Sorry about this. I'll send another note when the fix is out, or you can grab it from https://github.com/ForgeBuilds/Struct/releases
+Sorry about this. I'll send another note when the fix is out, or you can grab it from https://github.com/f-ai-labs/Struct/releases
 
-If something else breaks, reply here or open an issue: https://github.com/ForgeBuilds/Struct/issues
+If something else breaks, reply here or open an issue: https://github.com/f-ai-labs/Struct/issues
 
 Thanks for using it.
 Madhusudhan
-https://github.com/madhusudhan-rgb · https://github.com/ForgeBuilds
+https://github.com/madhusudhan-rgb · https://f-ai-labs.github.io/F-AI_HQ/
 
 --
 You're getting this because you have a Struct account. Reply "unsubscribe" and I'll stop.

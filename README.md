@@ -10,9 +10,9 @@ Struct is a desktop chat interface for AI coding agents. It brings its own agent
 a workspace-aware tool set, local model support, and an encrypted key store — all in
 one lightweight Electron app. No IDE, no bloat: just you and the model.
 
-[Download](https://forgebuilds.github.io/ForgeHQ/downloads) ·
-[Documentation](https://forgebuilds.github.io/ForgeHQ/documentation) ·
-[Report an issue](https://github.com/ForgeBuilds/Struct/issues)
+[Download](https://f-ai-labs.github.io/F-AI_HQ/) ·
+[Documentation](https://f-ai-labs.github.io/F-AI_HQ/) ·
+[Report an issue](https://github.com/f-ai-labs/Struct/issues)
 <!-- <video width="640" height="360" controls >
   <source src="src/assets/Recording_11_17_2026_4_44_06_PM.mp4" type="video/mp4">
 </video>

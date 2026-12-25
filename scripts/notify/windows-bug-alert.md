@@ -17,15 +17,15 @@ What to do until the next release:
   - Voice: use a hosted provider for dictation, or type for now. We're
     investigating the mic/Whisper path.
   - Update when the next release lands:
-    https://github.com/ForgeBuilds/Struct/releases
+    https://github.com/f-ai-labs/Struct/releases
 
 Your chats and settings stay on your device; updates only replace the app.
 
 If you hit anything else, reply to this email or open an issue:
-https://github.com/ForgeBuilds/Struct/issues
+https://github.com/f-ai-labs/Struct/issues
 
 Sorry for the trouble, and thanks for using Struct.
-— Forge / Struct
+— F-AI / Struct
 
 --
 You're receiving this because you created a Struct account.

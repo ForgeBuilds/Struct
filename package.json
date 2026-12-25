@@ -3,8 +3,8 @@
   "private": true,
   "version": "1.21.0",
   "desktopName": "com.lumorixstudios.agenticcoder",
-  "description": "Struct - AI coding agent in a single native window(lumorixstudios has been renamed to forgebuilds)",
-  "author": "ForgeBuilds<madhusudhant207@gmail.com>",
+  "description": "Struct - AI coding agent in a single native window, built by F-AI",
+  "author": "F-AI<madhusudhant207@gmail.com>",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -184,7 +184,7 @@
       ],
       "category": "Development",
       "icon": "build/icon.png",
-      "maintainer": "Lumorix Studios <contact@lumorixstudios.com>"
+      "maintainer": "F-AI <contact@lumorixstudios.com>"
     },
     "publish": null
   }

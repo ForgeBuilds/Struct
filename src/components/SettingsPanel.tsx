@@ -1,6 +1,6 @@
 /*
  * Author: madhusudhan
- * Check the LICENSE in the GitHub repo (https://github.com/ForgeBuilds/Struct) for more information on permissions to use this code.
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
  */
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../i18n";
@@ -1341,7 +1341,7 @@ export default function SettingsPanel({
                   <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">
                     {t("settings.buildsOfficial").split("{link}")[0]}
                     <a
-                      href="https://github.com/Lumorix-studios/Struct"
+                      href="https://github.com/f-ai-labs/Struct"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-[var(--text-primary)] hover:underline"
@@ -3118,8 +3118,8 @@ export default function SettingsPanel({
                 <SectionTitle>{t("settings.aboutLinks")}</SectionTitle>
                 <div className="flex flex-col gap-1">
                   {[
-                    [t("settings.linkRepo"), "https://github.com/Lumorix-studios/Struct"],
-                    [t("settings.linkIssue"), "https://github.com/Lumorix-studios/Struct/issues"],
+                    [t("settings.linkRepo"), "https://github.com/f-ai-labs/Struct"],
+                    [t("settings.linkIssue"), "https://github.com/f-ai-labs/Struct/issues"],
                   ].map(([label, href]) => (
                     <a
                       key={href}

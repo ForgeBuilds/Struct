@@ -1,5 +1,5 @@
--- Author: Lumorix Studios
--- Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
+-- Author: F-AI
+-- Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
 -- ═══════════════════════════════════════════════════════════════════════════
 -- Struct — Supabase schema 0001_init
 -- Run this in the Supabase dashboard → SQL Editor (or `supabase db push`).

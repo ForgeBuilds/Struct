@@ -1,6 +1,6 @@
 /*
  * Author: madhusudhan
- * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
  */
 import type { AISettings, Message, NativeToolCall, ProviderId } from "./types";
 import { ANTHROPIC_TOOLS, GEMINI_FUNCTION_DECLARATIONS, OPENAI_TOOLS } from "./agentic";
@@ -725,7 +725,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     authQueryParam: null,
     extraHeaders: {
       // OpenRouter recommends these for app analytics & ranking.
-      "HTTP-Referer": "https://github.com/ForgeBuilds/Struct",
+      "HTTP-Referer": "https://f-ai-labs.github.io/F-AI_HQ/",
       "X-Title": "Struct",
     },
     buildUrl: (s) => openAiCompatibleUrl(s.baseUrl),

@@ -44,7 +44,7 @@ const gunzip = promisify(zlib.gunzip)
 const inflateRaw = promisify(zlib.inflateRaw)
 
 const LLAMA_CPP_REPO = 'ggml-org/llama.cpp'
-const USER_AGENT = 'Struct/1.0 (+https://github.com/Lumorix-studios/Struct)'
+const USER_AGENT = 'Struct/1.0 (+https://github.com/f-ai-labs/Struct)'
 const modelDownloads = new Map()
 
 /** Port the managed `llama-server` listens on. Matches the provider's default. */

@@ -8,7 +8,7 @@ export default function AgentRelayPreview() {
         width={340}
         agents={[
           { id: "scout", name: "Scout", task: "Research", color: "#46bfa6" },
-          { id: "forge", name: "Forge", task: "Code", color: "#a689ff" },
+          { id: "f-ai", name: "F-AI", task: "Code", color: "#a689ff" },
           { id: "scribe", name: "Scribe", task: "Docs", color: "#fc995c" },
         ]}
       />

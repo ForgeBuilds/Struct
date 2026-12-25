@@ -1,6 +1,6 @@
 /*
- * Author: Lumorix Studios
- * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use the code.
+ * Author: F-AI
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use the code.
  */
 /* Groups the ESLint JSON output by file and rule so the remaining problem
  * count is readable at a glance. Usage: node report-problems.cjs */

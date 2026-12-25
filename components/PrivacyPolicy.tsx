@@ -20,7 +20,7 @@ export default function InfoPanel({ isOpen, onClose }: InfoPanelProps) {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="m-0 text-[13px] font-medium text-[var(--text-primary)]">Privacy Policies</h2>
-            <p className="m-0 text-[11px] text-[var(--text-muted)]">Lumorix Studios</p>
+            <p className="m-0 text-[11px] text-[var(--text-muted)]">F-AI</p>
           </div>
           <button
             onClick={onClose}
@@ -35,7 +35,7 @@ export default function InfoPanel({ isOpen, onClose }: InfoPanelProps) {
             icon={<IoInformationCircle size={15} />}
             onClick={async () => {
               try {
-                await openUrl("https://lumorix-studios.github.io/LumorixStudiosHq/privacypolicyandterms");
+                await openUrl("https://f-ai-labs.github.io/F-AI_HQ/privacypolicyandterms");
               } catch (error) {
                 reportError(error);
               }

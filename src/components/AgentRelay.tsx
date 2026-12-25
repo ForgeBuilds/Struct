@@ -27,7 +27,7 @@ const segments = [0.36, 0.22, 0.11, 0.04];
 const team: RelayAgent[] = [
   { id: 'scout', name: 'Scout', task: 'Research', color: '#46bfa6' },
   { id: 'studio', name: 'Studio', task: 'Design', color: '#a689ff' },
-  { id: 'forge', name: 'Forge', task: 'Engineering', color: '#fc995c' }
+  { id: 'f-ai', name: 'F-AI', task: 'Engineering', color: '#fc995c' }
 ];
 
 function Mark({ index }: { index: number }) {

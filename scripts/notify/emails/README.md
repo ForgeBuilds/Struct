@@ -33,7 +33,7 @@ emails/
 >
 > I'm sorry about this. These are real bugs, not something you did, and they're
 > being actively fixed. A release with the fixes will be published at
-> ForgeBuilds/Struct releases and the app will offer it to you.
+> F-AI/Struct releases and the app will offer it to you.
 >
 > If you hit anything else, reply to this email or open an issue. Thank you for
 > using Struct.
@@ -41,9 +41,9 @@ emails/
 > - Madhusudhan, founder & developer
 >
 > My GitHub: https://github.com/madhusudhan-rgb
-> Struct repo: https://github.com/ForgeBuilds/Struct
-> ForgeBuilds org: https://github.com/ForgeBuilds
-> Report an issue: https://github.com/ForgeBuilds/Struct/issues
+> Struct repo: https://github.com/f-ai-labs/Struct
+> F-AI org: https://f-ai-labs.github.io/F-AI_HQ/
+> Report an issue: https://github.com/f-ai-labs/Struct/issues
 
 ## The graphic
 

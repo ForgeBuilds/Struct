@@ -1,5 +1,5 @@
--- Author: Lumorix Studios
--- Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
+-- Author: F-AI
+-- Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
 -- ═══════════════════════════════════════════════════════════════════════════
 -- Struct — 0003_restore_table_grants
 --

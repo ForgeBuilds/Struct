@@ -1,6 +1,6 @@
 /*
  * Author: madhusudhan
- * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use this code.
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use this code.
  */
 import { Component, createContext, useContext, useState, type ErrorInfo, type ReactNode } from "react";
 import ErrorTab from "../components/ErrorTab";

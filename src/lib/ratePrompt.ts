@@ -23,7 +23,7 @@ export const RATE_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
 export const RATE_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Where "Rate" sends people — the project's GitHub page. */
-export const RATE_URL = "https://github.com/Lumorix-studios/Struct";
+export const RATE_URL = "https://github.com/f-ai-labs/Struct";
 
 // ---------------------------------------------------------------------------
 // Helpers
