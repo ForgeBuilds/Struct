@@ -1,6 +1,6 @@
 /*
- * Author: Lumorix Studios
- * Check the LICENSE in the GitHub repo (https://github.com/Lumorix-studios/Struct) for more information on permissions to use the code.
+ * Author: F-AI
+ * Check the LICENSE in the GitHub repo (https://github.com/f-ai-labs/Struct) for more information on permissions to use the code.
  */
 /*
  * Compiler audit: runs babel-plugin-react-compiler over the given files with
