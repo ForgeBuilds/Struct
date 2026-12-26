@@ -1254,6 +1254,23 @@ export function ingestNativeChunk(json: unknown, acc: NativeToolAcc[]): void {
   if (!json || typeof json !== "object") return;
   const j = json as Record<string, unknown>;
 
+  // Complete Anthropic responses use `content` with tool_use blocks (streaming
+  // responses arrive as content_block_start/content_block_delta instead).
+  const completeAnthropicContent = j.content as Array<Record<string, unknown>> | undefined;
+  if (Array.isArray(completeAnthropicContent)) {
+    for (const block of completeAnthropicContent) {
+      if (block.type !== "tool_use") continue;
+      acc.push({
+        id: typeof block.id === "string" ? block.id : `ant_${acc.length}`,
+        name: typeof block.name === "string" ? block.name : "",
+        arguments:
+          block.input && typeof block.input === "object"
+            ? JSON.stringify(block.input)
+            : "",
+      });
+    }
+  }
+
   const ingestList = (list: unknown, indexed: boolean) => {
     if (!Array.isArray(list)) return;
     for (let i = 0; i < list.length; i++) {

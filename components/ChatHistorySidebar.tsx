@@ -59,8 +59,6 @@ interface MenuDef {
   items: { label: string; action: () => void; shortcut?: string; disabled?: boolean }[];
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-
 // type TranslateFn = (key: string, vars?: Record<string, string | number>) => string;
 
 // function formatRelative(ts: number, t: TranslateFn): string {
@@ -71,15 +69,6 @@ const DAY = 24 * 60 * 60 * 1000;
 //   if (diff < 7 * DAY) return new Date(ts).toLocaleDateString([], { weekday: "short" });
 //   return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" });
 // }
-
-type GroupKey = "history.today" | "history.previous7Days" | "history.older";
-
-function groupFor(ts: number): GroupKey {
-  const diff = Date.now() - ts;
-  if (diff < DAY) return "history.today";
-  if (diff < 7 * DAY) return "history.previous7Days";
-  return "history.older";
-}
 
 const ICON_BUTTON =
   "flex h-6 w-6 shrink-0 mx-2 items-center justify-center rounded-md bg-(--fill-1) transition-colors hover:bg-(--fill-2) hover:text-[var(--text-primary)]";
@@ -215,7 +204,7 @@ export default function ChatHistorySidebar({
   ];
   const openMenuDef = openMenu ? (menus.find((m) => m.label === openMenu) ?? null) : null;
 
-  const groups = useMemo(() => {
+  const projectGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = [...sessions]
       .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -224,12 +213,20 @@ export default function ChatHistorySidebar({
         const model = s.settings?.model || providerById(s.settings?.provider ?? "openai").label;
         return `${s.title ?? ""} ${model}`.toLowerCase().includes(q);
       });
-    const map: Record<GroupKey, ChatSession[]> = { "history.today": [], "history.previous7Days": [], "history.older": [] };
-    for (const s of filtered) map[groupFor(s.updatedAt)].push(s);
-    return (Object.keys(map) as GroupKey[])
-      .map((key) => ({ key, label: t(key), items: map[key] }))
-      .filter((g) => g.items.length > 0);
-  }, [sessions, query, t]);
+    const map = new Map<string, ChatSession[]>();
+    for (const session of filtered) {
+      const key = session.workspaceRoot || "__other";
+      map.set(key, [...(map.get(key) ?? []), session]);
+    }
+    return [...map.entries()].map(([key, items]) => ({
+      key,
+      label:
+        key === "__other"
+          ? "Other chats"
+          : key.split(/[\\/]/).filter(Boolean).at(-1) || key,
+      items,
+    }));
+  }, [sessions, query]);
 
   const railButton = "flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-(--fill-2) hover:text-[var(--text-primary)]";
   return (
@@ -363,15 +360,19 @@ export default function ChatHistorySidebar({
 
           {/* Sessions */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
-            {groups.length === 0 && (
+            {projectGroups.length === 0 && (
               <p className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
                 {query.trim() ? t("history.noChatsMatch") : t("history.noChatsYet")}
               </p>
             )}
-            {groups.map((group) => (
-              <div key={group.key} className="pt-3 first:pt-0">
-                <p className="px-3 pb-1 text-[10.5px] text-[var(--text-faint)]">{group.label}</p>
-                {group.items.map((session) => {
+            {projectGroups.map((project) => (
+              <details key={project.key} open className="group/project px-1 pt-2">
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded px-2 py-1.5 text-[10.5px] font-medium text-[var(--text-faint)] hover:bg-(--fill-1) hover:text-[var(--text-muted)]">
+                  <IoFolderOutline size={13} />
+                  <span className="truncate">{project.label}</span>
+                  <span className="ml-auto tabular-nums">{project.items.length}</span>
+                </summary>
+                {project.items.map((session) => {
                   const isActive = session.id === activeSessionId;
                   const confirming = confirmId === session.id;
                   const model =
@@ -386,7 +387,10 @@ export default function ChatHistorySidebar({
                     >
                       <button
                         type="button"
-                        onClick={() => onSelectSession(session.id)}
+                        onClick={() => {
+                          onSelectSession(session.id);
+                          onClose();
+                        }}
                         className="min-w-0 flex-1 px-4 py-2 text-left"
                       >
                         <span
@@ -424,7 +428,7 @@ export default function ChatHistorySidebar({
                     </div>
                   );
                 })}
-              </div>
+              </details>
             ))}
           
               {/* <div className="flex shrink-0 items-center gap-1.5 px-4 py-3 m-2">

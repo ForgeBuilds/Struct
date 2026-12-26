@@ -11,7 +11,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IoArrowBack, IoChatbubbleOutline, IoHeart, IoHeartOutline } from "react-icons/io5";
+import {
+  IoArrowBack,
+  IoChatbubbleOutline,
+  IoGitBranchOutline,
+  IoHeart,
+  IoHeartOutline,
+} from "react-icons/io5";
 import type { AISettings } from "../types";
 import {
   forkThread,
@@ -24,6 +30,9 @@ import {
   type ThreadMessage,
 } from "./assis";
 import { runTeamAgentReply, targetsAgent } from "./agentinteg";
+import AgenticActivity from "../components/AgenticActivity";
+import type { AgenticActivity as AgenticActivityType } from "../agentic";
+import ThinkingIndicator from "../../components/ThinkingIndicator";
 
 interface Props {
   team: Team;
@@ -57,6 +66,12 @@ const mergeById = (prev: ThreadMessage[], next: ThreadMessage[]): ThreadMessage[
   return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 };
 
+const dottedCanvasStyle = {
+  backgroundColor: "var(--fill-0)",
+  backgroundImage: "radial-gradient(circle, rgba(255,255,255,0.12) 1px, transparent 1.25px)",
+  backgroundSize: "18px 18px",
+};
+
 export default function ChatThread({
   team,
   thread,
@@ -75,8 +90,11 @@ export default function ChatThread({
   const [draft, setDraft] = useState("");
   const [askAgent, setAskAgent] = useState(false);
   const [replyTo, setReplyTo] = useState<ThreadMessage | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [replyChatRoot, setReplyChatRoot] = useState<ThreadMessage | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [agentActivities, setAgentActivities] = useState<AgenticActivityType[]>([]);
+  const [pendingAgentActivity, setPendingAgentActivity] = useState<AgenticActivityType | null>(null);
+  const agentApprovalRef = useRef<(approved: boolean) => void>(() => undefined);
   const [forking, setForking] = useState(false);
   const [burstId, setBurstId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -101,6 +119,7 @@ export default function ChatThread({
     return () => {
       unsubscribe();
       agentAbortRef.current?.abort();
+      agentApprovalRef.current(false);
     };
   }, [reload, thread.id]);
 
@@ -112,6 +131,7 @@ export default function ChatThread({
   const { topLevel, childrenByParent } = useMemo(() => {
     const byId = new Map(messages.map((m) => [m.id, m]));
     const rootOf = (message: ThreadMessage): string => {
+      if (message.replyKind === "normal") return message.id;
       let current = message;
       const seen = new Set<string>();
       while (current.parentId && byId.has(current.parentId) && !seen.has(current.id)) {
@@ -123,6 +143,10 @@ export default function ChatThread({
     const top: ThreadMessage[] = [];
     const children = new Map<string, ThreadMessage[]>();
     for (const message of messages) {
+      if (message.replyKind === "normal") {
+        top.push(message);
+        continue;
+      }
       const root = rootOf(message);
       if (root === message.id) {
         top.push(message);
@@ -177,6 +201,8 @@ export default function ChatThread({
     const controller = new AbortController();
     agentAbortRef.current = controller;
     setAgentBusy(true);
+    setAgentActivities([]);
+    setPendingAgentActivity(null);
     try {
       const reply = await runTeamAgentReply({
         settings,
@@ -184,6 +210,18 @@ export default function ChatThread({
         threadTitle: thread.title,
         messages: context,
         signal: controller.signal,
+        onActivity: (activity) =>
+          setAgentActivities((prev) => {
+            const index = prev.findIndex((item) => item.id === activity.id);
+            return index >= 0
+              ? prev.map((item) => (item.id === activity.id ? { ...item, ...activity } : item))
+              : [...prev, activity];
+          }),
+        onApproval: (activity) =>
+          new Promise<boolean>((resolve) => {
+            agentApprovalRef.current = resolve;
+            setPendingAgentActivity(activity);
+          }),
       });
       const agentMessage = await postThreadMessage({
         threadId: thread.id,
@@ -200,6 +238,7 @@ export default function ChatThread({
       }
     } finally {
       setAgentBusy(false);
+      setPendingAgentActivity(null);
       if (agentAbortRef.current === controller) agentAbortRef.current = null;
     }
   };
@@ -209,13 +248,15 @@ export default function ChatThread({
     if (!content || agentBusy) return;
     setError(null);
     const targeted = askAgent || targetsAgent(content, team.agentName);
-    const relativeTo = replyTo;
+    const relativeTo = replyChatRoot ?? replyTo;
     try {
       const posted = await postThreadMessage({
         threadId: thread.id,
         teamId: team.id,
         content,
-        parentId: relativeTo ? rootForReply(relativeTo).id : null,
+        parentId: replyChatRoot ? rootForReply(relativeTo!).id : null,
+        replyToId: !replyChatRoot && replyTo ? replyTo.id : null,
+        replyKind: replyChatRoot ? "thread" : replyTo ? "normal" : undefined,
         targetAgent: targeted,
         authorName: currentUserName,
       });
@@ -224,9 +265,6 @@ export default function ChatThread({
       setDraft("");
       setReplyTo(null);
       setAskAgent(false);
-      if (relativeTo) {
-        setExpanded((prev) => new Set(prev).add(rootForReply(relativeTo).id));
-      }
       onThreadUpdated();
       if (targeted) void runAgentTurn(next);
     } catch (err) {
@@ -240,6 +278,20 @@ export default function ChatThread({
     if (!message.likedByMe) void handleToggleLike(message);
   };
 
+  const resolveAgentApproval = (approved: boolean) => {
+    agentApprovalRef.current(approved);
+    setPendingAgentActivity(null);
+  };
+
+  const openReplyChat = (message: ThreadMessage) => {
+    setReplyChatRoot(message);
+  };
+
+  const startNormalReply = (message: ThreadMessage) => {
+    setReplyChatRoot(null);
+    setReplyTo(message);
+  };
+
   // The agent renders exactly like any other participant (Meta AI in a group
   // chat): same avatar, same name line, same actions — it only differs in
   // that it answers when @tagged.
@@ -248,7 +300,6 @@ export default function ChatThread({
   // left. Clicking an avatar/name opens that person's profile.
   const renderMessage = (message: ThreadMessage, isReply: boolean) => {
     const children = childrenByParent.get(message.id) ?? [];
-    const isExpanded = expanded.has(message.id);
     const authorName = message.authorName || "User";
     const own = !!message.authorId && message.authorId === currentUserId;
     const openAuthor = () =>
@@ -258,7 +309,7 @@ export default function ChatThread({
           ? onOpenProfile?.({ id: message.authorId, displayName: authorName, email: null, avatarUrl: null })
           : undefined;
     return (
-      <div key={message.id} className={isReply ? "ml-11 border-l border-(--border) pl-3" : ""}>
+      <div key={message.id} className={isReply ? "ml-11 border-l border-(--border) rounded-lg pl-3" : ""}>
         <div className={`flex gap-2.5 py-2 ${own ? "flex-row-reverse" : ""}`}>
           <button
             type="button"
@@ -284,7 +335,24 @@ export default function ChatThread({
                 )}
               </div>
             )}
-            <div className="relative inline-block max-w-full" onDoubleClick={() => handleDoubleTapLike(message)} title="Double-click to like">
+            <div className="relative inline-block max-w-full" onDoubleClick={() => handleDoubleTapLike(message)} title="">
+              {message.replyKind === "normal" && message.replyToId && (
+                <div className="mb-1 max-w-full rounded-xl border-l-2 border-(--border-strong) bg-(--fill-1)/80 px-2.5 py-1.5 text-left">
+                  {(() => {
+                    const referenced = messages.find((item) => item.id === message.replyToId);
+                    return (
+                      <>
+                        <p className="truncate text-[10.5px] font-semibold text-[var(--text-secondary)]">
+                          {referenced?.authorName ?? "Message"}
+                        </p>
+                        <p className="truncate text-[11.5px] text-[var(--text-muted)]">
+                          {referenced?.content ?? "Original message"}
+                        </p>
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
               <p
                 className={`whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-left text-[13.5px] leading-relaxed ${
                   own
@@ -302,10 +370,11 @@ export default function ChatThread({
                   type="button"
                   onClick={() => void handleToggleLike(message)}
                   aria-pressed={message.likedByMe}
-                  className={`absolute -top-2.5 flex items-center gap-0.5 rounded-full bg-[var(--bg-elevated)] px-1.5 py-px text-[10px] font-semibold shadow ring-1 ring-(--border) ${own ? "-left-2" : "-right-2"}`}
+                  title={message.likedByMe ? "Unlike" : "Like"}
+                  aria-label={message.likedByMe ? "Unlike" : "Like"}
+                  className={`absolute -top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--bg-elevated)] shadow ring-1 ring-(--border) ${own ? "-left-2" : "-right-2"}`}
                 >
-                  <IoHeart size={10} className={message.likedByMe ? "text-[var(--danger)]" : "text-[var(--text-muted)]"} />
-                  {message.likeCount}
+                  <IoHeart size={11} className={message.likedByMe ? "text-[var(--danger)]" : "text-[var(--text-muted)]"} />
                 </button>
               )}
             </div>
@@ -313,80 +382,122 @@ export default function ChatThread({
               <button
                 type="button"
                 onClick={() => void handleToggleLike(message)}
-                className={`flex items-center gap-1 transition hover:text-[var(--text-primary)] ${message.likedByMe ? "text-[var(--danger)]" : ""}`}
+                title={message.likedByMe ? "Unlike" : "Like"}
+                aria-label={message.likedByMe ? "Unlike" : "Like"}
+                className={`flex h-7 w-7 items-center justify-center transition hover:text-[var(--text-primary)] ${message.likedByMe ? "text-[var(--danger)]" : ""}`}
                 aria-pressed={message.likedByMe}
               >
                 {message.likedByMe ? <IoHeart size={14} /> : <IoHeartOutline size={14} />}
-                {message.likeCount > 0 ? `${message.likeCount} like${message.likeCount === 1 ? "" : "s"}` : "Like"}
               </button>
               {!isReply && (
-                <button
-                  type="button"
-                  onClick={() => setReplyTo(message)}
-                  className="flex items-center gap-1 transition hover:text-[var(--text-primary)]"
-                >
-                  <IoChatbubbleOutline size={14} /> Reply
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => startNormalReply(message)}
+                    title="Reply"
+                    aria-label="Reply"
+                    className="flex h-7 w-7 items-center justify-center transition hover:text-[var(--text-primary)]"
+                  >
+                    <IoChatbubbleOutline size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openReplyChat(message)}
+                    title="Open thread"
+                    aria-label="Open thread"
+                    className="flex h-7 w-7 items-center justify-center transition hover:text-[var(--text-primary)]"
+                  >
+                    <IoGitBranchOutline size={15} />
+                  </button>
+                </>
               )}
               {children.length > 0 && (
                 <button
                   type="button"
-                  onClick={() =>
-                    setExpanded((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(message.id)) next.delete(message.id);
-                      else next.add(message.id);
-                      return next;
-                    })
-                  }
-                  className="transition hover:text-[var(--text-primary)]"
-                  aria-expanded={isExpanded}
+                  onClick={() => openReplyChat(message)}
+                  title={`Open thread (${children.length})`}
+                  aria-label={`Open thread (${children.length})`}
+                  className="flex h-7 w-7 items-center justify-center transition hover:text-[var(--text-primary)]"
                 >
-                  {children.length} {children.length === 1 ? "reply" : "replies"}
+                  <IoGitBranchOutline size={15} />
                 </button>
               )}
               {own && <span>{timeLabel(message.createdAt)}</span>}
             </div>
           </div>
         </div>
-        {isExpanded &&
-          children.map((child) => (
-            <div key={child.id}>{renderMessage(child, true)}</div>
-          ))}
       </div>
     );
   };;
 
+  const activeReplyRoot =
+    replyChatRoot
+      ? messages.find((message) => message.id === replyChatRoot.id) ?? replyChatRoot
+      : null;
+  const activeReplyChildren = activeReplyRoot ? (childrenByParent.get(activeReplyRoot.id) ?? []) : [];
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-(--fill-0)">
-      <div className="flex items-center gap-2 border-b border-(--border) px-4 py-2.5">
+    <div
+      className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl"
+      style={dottedCanvasStyle}
+    >
+      <div className="flex items-center gap-2 rounded-t-2xl bg-(--fill-0)/75 px-4 py-2.5 backdrop-blur-md">
         <button
           type="button"
-          onClick={onBack}
-          aria-label="Back to threads"
+          onClick={() => {
+            if (activeReplyRoot) {
+              setReplyChatRoot(null);
+              setReplyTo(null);
+            } else {
+              onBack();
+            }
+          }}
+          aria-label={activeReplyRoot ? "Back to thread" : "Open teams panel"}
+          title={activeReplyRoot ? "Back to thread" : "Open teams panel"}
           className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-(--fill-1) hover:text-[var(--text-primary)]"
         >
           <IoArrowBack size={15} />
         </button>
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">{thread.title}</h3>
+          <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+            {activeReplyRoot ? "Replies" : thread.title}
+          </h3>
           <p className="truncate text-[11px] text-[var(--text-muted)]">
-            {team.name} · @{team.agentName.split(/\s+/)[0]} is in this chat — tag them to ask
-            {thread.forkedFrom ? " · fork" : ""}
+            {activeReplyRoot
+              ? `${activeReplyRoot.authorName} · ${thread.title}`
+              : `${team.name} · @${team.agentName.split(/\s+/)[0]} is in this chat — tag them to ask${thread.forkedFrom ? " · fork" : ""}`}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleFork()}
-          disabled={forking}
-          className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
-        >
-          {forking ? "Forking…" : "Fork thread"}
-        </button>
+        {!activeReplyRoot && (
+          <button
+            type="button"
+            onClick={() => void handleFork()}
+            disabled={forking}
+            className="shrink-0 rounded-md bg-(--fill-1) px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-(--fill-2) hover:text-[var(--text-primary)] disabled:opacity-50"
+          >
+            {forking ? "Forking…" : "Fork thread"}
+          </button>
+        )}
       </div>
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+          {activeReplyRoot && (
+            <>
+              <div className="mb-2 rounded-2xl bg-(--fill-1)/90 px-4 py-3">
+                <p className="text-[11.5px] font-semibold text-[var(--text-primary)]">{activeReplyRoot.authorName}</p>
+                <p className="mt-1 whitespace-pre-wrap text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                  {activeReplyRoot.content}
+                </p>
+              </div>
+              {activeReplyChildren.length === 0 && (
+                <p className="py-6 text-center text-[12px] text-[var(--text-muted)]">No replies yet.</p>
+              )}
+              {activeReplyChildren.map((reply) => renderMessage(reply, true))}
+            </>
+          )}
+          {!activeReplyRoot && (
+            <>
           {loading && <p className="py-8 text-center text-[12px] text-[var(--text-muted)]">Loading thread…</p>}
           {!loading && topLevel.length === 0 && (
             <p className="py-8 text-center text-[12px] text-[var(--text-muted)]">
@@ -394,22 +505,61 @@ export default function ChatThread({
             </p>
           )}
           {topLevel.map((message) => renderMessage(message, false))}
+            </>
+          )}
+          {(agentActivities.length > 0 || pendingAgentActivity) && (
+            <div className="px-1">
+              <AgenticActivity
+                items={agentActivities}
+                pending={pendingAgentActivity}
+                onApprove={() => resolveAgentApproval(true)}
+                onDeny={() => resolveAgentApproval(false)}
+              />
+            </div>
+          )}
           {agentBusy && (
-            <p className="px-3 py-1 text-[11.5px] text-[var(--text-muted)]">
-              {team.agentName} is thinking…
+            <div className="flex min-h-14 items-center gap-3 self-start rounded-2xl border border-(--border) bg-(--fill-1) px-4 py-3 text-[12px] text-[var(--text-muted)]">
+              <style>{`
+                @keyframes teams-thinking-wave {
+                  0%, 100% { transform: scaleY(.35); opacity: .45; }
+                  50% { transform: scaleY(1); opacity: 1; }
+                }
+              `}</style>
+              <span aria-hidden="true" className="flex h-7 w-12 items-center justify-center gap-1">
+                {[0, 1, 2, 3, 4, 5].map((bar) => (
+                  <span
+                    key={bar}
+                    className="h-6 w-1 origin-center rounded-full bg-[var(--accent)]"
+                    style={{
+                      animation: "teams-thinking-wave 1.05s ease-in-out infinite",
+                      animationDelay: `${bar * 90}ms`,
+                    }}
+                  />
+                ))}
+              </span>
+              <ThinkingIndicator
+                words={[`${team.agentName} is thinking`, "Using tools", "Working through it", "Preparing a reply"]}
+                interval={2400}
+                showIcon={false}
+                className="min-w-0"
+              />
               <button
                 type="button"
-                onClick={() => agentAbortRef.current?.abort()}
+                onClick={() => {
+                  agentAbortRef.current?.abort();
+                  agentApprovalRef.current(false);
+                  setPendingAgentActivity(null);
+                }}
                 className="ml-2 font-medium text-[var(--text-secondary)] underline underline-offset-2 hover:text-[var(--text-primary)]"
               >
                 Stop
               </button>
-            </p>
+            </div>
           )}
         </div>
       </div>
 
-      <div className="border-t border-(--border) px-4 py-3">
+      <div className="rounded-b-2xl bg-(--fill-0)/75 px-4 py-3 backdrop-blur-md">
         <div className="mx-auto w-full max-w-3xl">
           {error && (
             <p className="mb-2 rounded-lg bg-(--fill-1) px-3 py-2 text-[11.5px] text-[var(--danger)]">{error}</p>
@@ -442,7 +592,11 @@ export default function ChatThread({
                 }
               }}
               rows={1}
-              placeholder={`Message ${team.name}… tag @${team.agentName.split(/\s+/)[0]} to ask them`}
+              placeholder={
+                activeReplyRoot
+                  ? `Reply to ${activeReplyRoot.authorName}…`
+                  : `Message ${team.name}… tag @${team.agentName.split(/\s+/)[0]} to ask them`
+              }
               className="max-h-28 min-h-0 flex-1 resize-none bg-transparent py-1 text-[13.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-faint)]"
             />
             <button

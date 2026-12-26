@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Types, lint, tests, syntax
+    name: Types and tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -37,9 +37,6 @@ jobs:
 
       - name: Type-check (tsc)
         run: npm run verify:types
-
-      - name: Lint and static rules
-        run: npm run verify:lint
 
       - name: Unit tests
         run: npm run verify:test

@@ -571,6 +571,7 @@ export default function App() {
       return changed ? next : prev;
     });
   }, [activeSessionId]);
+
   // --- Account (Supabase) state ---
   const [account, setAccount] = useState<NeoUser | null>(null);
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null);
@@ -1125,8 +1126,28 @@ export default function App() {
         const session = target ?? sess[0];
         if (session) {
           setActiveSessionId(session.id);
-          setMessages(sanitizeHistory(session.messages));
-          setActivities(restoreSessionActivities(session.activities, session.messages));
+            if (session.messagesLoaded === false) {
+              setMessages([]);
+              setActivities([]);
+              void loadSessionById(session.id).then((full) => {
+                if (!full) {
+                  setMessages([]);
+                  setActivities([]);
+                  return;
+                }
+              setSessions((prev) =>
+                prev.map((entry) => (entry.id === session.id ? { ...full, messagesLoaded: true } : entry)),
+              );
+              setMessages(sanitizeHistory(full.messages));
+              setActivities(restoreSessionActivities(full.activities, full.messages));
+            }).catch(() => {
+              setMessages([]);
+              setActivities([]);
+            });
+          } else {
+            setMessages(sanitizeHistory(session.messages));
+            setActivities(restoreSessionActivities(session.activities, session.messages));
+          }
         }
       }
 
@@ -1249,11 +1270,14 @@ export default function App() {
           const map = new Map(prev.map((s) => [s.id, s]));
           for (const c of snapshot.chats) {
             const local = map.get(c.id);
-            if (!local || c.updatedAt > local.updatedAt) {
+            // Never let an empty cloud row replace or erase a real local
+            // history (including an unloaded local placeholder).
+            if (c.messages.length === 0) continue;
+            if (!local || local.messages.length === 0 || c.updatedAt > local.updatedAt) {
               // Activity feeds are device-local (the cloud chat schema only
               // stores messages/settings), so a newer cloud row must not
               // erase the feed already attached to this local session.
-              map.set(c.id, { ...c, activities: local?.activities ?? [] });
+              map.set(c.id, { ...c, messagesLoaded: true, activities: local?.activities ?? [] });
             }
             // Remember cloud timestamps so the save-effect doesn't re-upload them.
             cloudPushedAtRef.current.set(c.id, Math.max(c.updatedAt, local?.updatedAt ?? 0));
@@ -1366,7 +1390,10 @@ export default function App() {
       // Push only chats that changed since the last cloud push.
       if (signedIn) {
         const changed = sessions.filter(
-          (s) => (cloudPushedAtRef.current.get(s.id) ?? 0) < s.updatedAt
+          (s) =>
+            s.messagesLoaded !== false &&
+            s.messages.length > 0 &&
+            (cloudPushedAtRef.current.get(s.id) ?? 0) < s.updatedAt
         );
         if (changed.length > 0) {
           for (const s of changed) cloudPushedAtRef.current.set(s.id, s.updatedAt);
@@ -1478,12 +1505,13 @@ export default function App() {
           updatedAt: Date.now(),
           title: existing.title !== "Untitled chat" ? existing.title : deriveTitle(messages),
           settings: existing.settings ?? settings,
+          workspaceRoot: existing.workspaceRoot ?? workspaceRoot ?? undefined,
         };
         return prev.map((s) => (s.id === activeSessionId ? updated : s));
       });
     }, 250);
     return () => clearTimeout(t);
-  }, [messages, activities, activeSessionId, restored, settings]);
+  }, [messages, activities, activeSessionId, restored, settings, workspaceRoot]);
 
 
 
@@ -1842,6 +1870,7 @@ export default function App() {
   };
 
   const selectSession = (id: string) => {
+    setMainView("chat");
     streamControllerRef.current?.abort();
     // The run must not write into the session we are switching to.
     invalidateStreamingRun();
@@ -1859,14 +1888,40 @@ export default function App() {
     if (session.messagesLoaded === false) {
       setMessages([]);
       setActivities([]);
-      void loadSessionById(id).then((full) => {
-        if (!full || activeSessionIdRef.current !== id) return;
-        setSessions((prev) =>
-          prev.map((entry) => (entry.id === id ? { ...full, messagesLoaded: true } : entry)),
-        );
-        setMessages(sanitizeHistory(full.messages));
-        setActivities(restoreSessionActivities(full.activities, full.messages));
-      });
+      void (async () => {
+        try {
+          let full = await loadSessionById(id);
+          if ((!full || full.messages.length === 0) && signedIn) {
+            const cloudChats = await cloudSync.fetchChats();
+            full = cloudChats?.find((chat) => chat.id === id) ?? full;
+          }
+          if (activeSessionIdRef.current !== id) {
+            return;
+          }
+          if (full) {
+            setSessions((prev) =>
+              prev.map((entry) => (entry.id === id ? { ...full, messagesLoaded: true } : entry)),
+            );
+            if (full.messages.length === 0) {
+              setMessages([]);
+              setActivities([]);
+            } else {
+              setMessages(sanitizeHistory(full.messages));
+              setActivities(restoreSessionActivities(full.activities, full.messages));
+            }
+          } else {
+            setError("This chat could not be loaded from this device or your account.");
+            setMessages([]);
+            setActivities([]);
+          }
+        } catch (error) {
+          if (activeSessionIdRef.current === id) {
+            setError(error instanceof Error ? error.message : "This chat could not be loaded.");
+            setMessages([]);
+            setActivities([]);
+          }
+        }
+      })();
     } else {
       setMessages(sanitizeHistory(session.messages));
       setActivities(restoreSessionActivities(session.activities, session.messages));
@@ -2764,6 +2819,7 @@ Tool allowance: No Tools Allowed. Do not attempt to use tools or claim to have u
         createdAt: now,
         updatedAt: now,
         settings,
+        ...(workspaceRoot ? { workspaceRoot } : {}),
       };
       setSessions((prev) => [newSession, ...prev]);
       setActiveSessionId(newId);
@@ -4243,7 +4299,7 @@ const handleAnimationComplete = () => {
             )}
             {mainView === "teams" && (
               <div className="flex min-h-0 flex-1 flex-col">
-                <CollaborativeTab settings={settings} />
+                <CollaborativeTab settings={settings} onOpenChat={() => setMainView("chat")} />
               </div>
             )}
             {mainView === "chat" && (

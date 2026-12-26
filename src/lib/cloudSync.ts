@@ -118,7 +118,10 @@ export async function upsertChats(sessions: ChatSession[]): Promise<void> {
   const { data } = await sb.auth.getSession();
   const uid = data.session?.user?.id;
   if (!uid) return;
-  const rows = sessions.map((s) => sessionToRow(s, uid));
+  const rows = sessions
+    .filter((s) => s.messagesLoaded !== false && s.messages.length > 0)
+    .map((s) => sessionToRow(s, uid));
+  if (rows.length === 0) return;
   // Chunk to stay under request-size limits for very long histories.
   const CHUNK = 25;
   for (let i = 0; i < rows.length; i += CHUNK) {

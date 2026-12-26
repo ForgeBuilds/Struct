@@ -71,6 +71,10 @@ export interface ThreadMessage {
   content: string;
   /** Set when this message is a reply/comment on another message. */
   parentId: string | null;
+  /** Instagram-style in-conversation reply target. */
+  replyToId: string | null;
+  /** "normal" stays in the main feed; "thread" belongs to a dedicated thread view. */
+  replyKind: "normal" | "thread" | null;
   /** True when the sender was addressing the team's agent. */
   targetAgent: boolean;
   createdAt: string;
@@ -481,7 +485,7 @@ export async function listThreadMessages(threadId: string): Promise<ThreadMessag
   const [{ data: messages, error }, { data: reactions }] = await Promise.all([
     sb
       .from("thread_messages")
-      .select("id, thread_id, author_id, author_kind, author_name, content, parent_id, target_agent, created_at")
+      .select("id, thread_id, author_id, author_kind, author_name, content, parent_id, reply_to_id, reply_kind, target_agent, created_at")
       .eq("thread_id", threadId)
       .order("created_at", { ascending: true }),
     sb
@@ -505,6 +509,8 @@ export async function listThreadMessages(threadId: string): Promise<ThreadMessag
     authorName: row.author_name || (row.author_kind === "agent" ? "Agent" : "User"),
     content: row.content,
     parentId: row.parent_id,
+    replyToId: row.reply_to_id ?? null,
+    replyKind: row.reply_kind ?? (row.parent_id ? "thread" : null),
     targetAgent: row.target_agent,
     createdAt: row.created_at,
     likeCount: likeCounts.get(row.id) ?? 0,
@@ -517,6 +523,8 @@ export async function postThreadMessage(input: {
   teamId: string;
   content: string;
   parentId?: string | null;
+  replyToId?: string | null;
+  replyKind?: "normal" | "thread";
   targetAgent?: boolean;
   authorName: string;
   authorKind?: "user" | "agent";
@@ -534,9 +542,11 @@ export async function postThreadMessage(input: {
       author_name: input.authorName,
       content: input.content,
       parent_id: input.parentId ?? null,
+      reply_to_id: input.replyToId ?? null,
+      reply_kind: input.replyKind ?? null,
       target_agent: input.targetAgent ?? false,
     })
-    .select("id, thread_id, author_id, author_kind, author_name, content, parent_id, target_agent, created_at")
+    .select("id, thread_id, author_id, author_kind, author_name, content, parent_id, reply_to_id, reply_kind, target_agent, created_at")
     .single();
   if (error) throw new Error(error.message);
   // Bump the thread so it floats to the top of the team's list.
@@ -549,6 +559,8 @@ export async function postThreadMessage(input: {
     authorName: data.author_name,
     content: data.content,
     parentId: data.parent_id,
+    replyToId: data.reply_to_id ?? null,
+    replyKind: data.reply_kind ?? (data.parent_id ? "thread" : null),
     targetAgent: data.target_agent,
     createdAt: data.created_at,
     likeCount: 0,

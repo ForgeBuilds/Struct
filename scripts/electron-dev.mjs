@@ -36,7 +36,7 @@ try {
   const url = vite.resolvedUrls?.local[0]
   if (!url) throw new Error('Vite did not report a local development URL')
 
-  electron = spawn(process.execPath, [electronCli, '.'], {
+  electron = spawn(process.execPath, [electronCli, '--remote-debugging-port=9222', '.'], {
     cwd: root,
     stdio: 'inherit',
     env: { ...process.env, NEO_DEV_SERVER_URL: url },

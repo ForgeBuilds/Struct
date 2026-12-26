@@ -123,6 +123,9 @@ export interface ChatSession {
   id: string;
   title: string;
   messages: Message[];
+  /** Workspace/project this conversation belongs to, when it was started with
+   *  a folder open. */
+  workspaceRoot?: string;
   /** Tool activity grouped by assistant response so it survives chat switches. */
   activities?: import("./agentic").AgenticActivity[];
   createdAt: number;
